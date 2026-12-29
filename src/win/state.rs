@@ -1,5 +1,6 @@
 use crate::config::{Config, SmartMode};
 use crate::detector::HudMetrics;
+use crate::win::updater::UpdateCheckState;
 use eframe::egui;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -57,6 +58,7 @@ pub struct AppState {
     pub is_win10_border_limitation: bool,
     pub session_revives: u32,
     pub last_game_hwnd: isize,
+    pub update_state: UpdateCheckState,
     pub logs: VecDeque<String>,
     pub egui_ctx: Option<egui::Context>,
 }
@@ -103,6 +105,7 @@ impl SharedState {
                 is_win10_border_limitation: false,
                 session_revives: 0,
                 last_game_hwnd: 0,
+                update_state: UpdateCheckState::Idle,
                 logs: VecDeque::new(),
                 egui_ctx: None,
             }),

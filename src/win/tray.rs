@@ -429,6 +429,7 @@ struct MenuSnapshot {
     gui_visible: bool,
     status: WatcherStatus,
     current_mode: SmartMode,
+    has_custom_preset: bool,
     pause_media: bool,
     play_sound: bool,
     toast_overlay: bool,
@@ -515,7 +516,7 @@ fn show_context_menu_detached(hwnd: HWND, snap: MenuSnapshot, bg_brush: HBRUSH) 
         push_owner_row(
             sub_modes,
             SmartMode::Custom.menu_id(),
-            if snap.current_mode == SmartMode::Custom {
+            if snap.current_mode == SmartMode::Custom || snap.has_custom_preset {
                 Default::default()
             } else {
                 MF_DISABLED | MF_GRAYED
@@ -525,6 +526,8 @@ fn show_context_menu_detached(hwnd: HWND, snap: MenuSnapshot, bg_brush: HBRUSH) 
                 label: i18n::preset_label(snap.lang, SmartMode::Custom).to_string(),
                 hint: if snap.current_mode == SmartMode::Custom {
                     s.tray_active.to_string()
+                } else if snap.has_custom_preset {
+                    s.custom_saved_badge.to_string()
                 } else {
                     s.tray_auto.to_string()
                 },
@@ -1020,6 +1023,7 @@ unsafe extern "system" fn tray_wnd_proc(
                                 gui_visible,
                                 status,
                                 current_mode: cfg.smart_mode,
+                                has_custom_preset: cfg.has_saved_custom_preset(),
                                 pause_media: cfg.pause_media_on_wake,
                                 play_sound: cfg.play_sound,
                                 toast_overlay: cfg.toast_overlay,
@@ -1046,11 +1050,17 @@ unsafe extern "system" fn tray_wnd_proc(
                 return LRESULT(0);
             }
             if let Some(mode) = SmartMode::from_menu_id(cmd) {
-                if mode != SmartMode::Custom {
-                    if let Some(shared) = clone_tray_shared() {
+                if let Some(shared) = clone_tray_shared() {
+                    let can_apply = mode != SmartMode::Custom
+                        || shared
+                            .inner
+                            .lock()
+                            .map(|g| g.config.has_saved_custom_preset())
+                            .unwrap_or(false);
+                    if can_apply {
                         shared.apply_preset(mode, true);
+                        with_tray_ctx(|ctx| refresh_tray_icon(hwnd, ctx));
                     }
-                    with_tray_ctx(|ctx| refresh_tray_icon(hwnd, ctx));
                 }
                 return LRESULT(0);
             }
@@ -1072,15 +1082,19 @@ unsafe extern "system" fn tray_wnd_proc(
                             match cmd {
                                 ID_QUICK_MEDIA_PAUSE => {
                                     g.config.pause_media_on_wake = !g.config.pause_media_on_wake;
+                                    g.config.record_manual_toggle("pause_media_on_wake");
                                 }
                                 ID_QUICK_SOUND => {
                                     g.config.play_sound = !g.config.play_sound;
+                                    g.config.record_manual_toggle("play_sound");
                                 }
                                 ID_QUICK_TOAST => {
                                     g.config.toast_overlay = !g.config.toast_overlay;
+                                    g.config.record_manual_toggle("toast_overlay");
                                 }
                                 ID_QUICK_TYPING_GUARD => {
                                     g.config.typing_guard = !g.config.typing_guard;
+                                    g.config.record_manual_toggle("typing_guard");
                                 }
                                 _ => {}
                             }

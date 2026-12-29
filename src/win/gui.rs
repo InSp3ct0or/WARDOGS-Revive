@@ -5,6 +5,7 @@ use crate::win::state::{SharedState, WatcherStatus, APP_WINDOW_TITLE};
 use crate::win::system;
 use crate::win::toast::{self, ToastKind};
 use crate::win::tray::TrayHandle;
+use crate::win::updater::{self, UpdateCheckState};
 use crate::win::window;
 use eframe::egui::{
     self, Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontData, FontDefinitions,
@@ -165,9 +166,15 @@ impl WatcherApp {
 
         // Sync autostart toggle with actual Windows Registry on launch
         let real_autostart = system::get_autostart_enabled();
-        if let Ok(mut g) = shared.inner.lock() {
+        let should_check_updates = if let Ok(mut g) = shared.inner.lock() {
             g.egui_ctx = Some(cc.egui_ctx.clone());
             g.config.autostart_windows = real_autostart;
+            g.config.check_updates_on_startup
+        } else {
+            false
+        };
+        if should_check_updates {
+            updater::spawn_update_check(Arc::clone(&shared), false);
         }
 
         Self {
@@ -412,6 +419,20 @@ fn draw_wardogs_switch(painter: &egui::Painter, rect: Rect, on: bool, hovered: b
     }
 }
 
+fn subtle_freq_bg(base: Color32, freq: Option<(u32, f32)>) -> Color32 {
+    if let Some((_, intensity)) = freq {
+        let dr = (6.0 + 5.0 * intensity).round() as u8;
+        let dg = (4.0 + 3.0 * intensity).round() as u8;
+        Color32::from_rgb(
+            base.r().saturating_add(dr),
+            base.g().saturating_add(dg),
+            base.b().saturating_sub(1),
+        )
+    } else {
+        base
+    }
+}
+
 fn wardogs_toggle_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -420,13 +441,19 @@ fn wardogs_toggle_row(
     state_on: &str,
     state_off: &str,
     compact: bool,
+    freq: Option<(u32, f32)>,
+    freq_prefix: &str,
 ) -> bool {
     let w = ui.available_width();
     let h = 36.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let hovered = resp.hovered();
 
-    let bg = if hovered { ROW_HOVER_BG } else { ROW_BG };
+    let bg = if hovered {
+        ROW_HOVER_BG
+    } else {
+        subtle_freq_bg(ROW_BG, freq)
+    };
     ui.painter()
         .rect_filled(rect, CornerRadius::same(1), bg);
     ui.painter().rect_stroke(
@@ -436,6 +463,8 @@ fn wardogs_toggle_row(
             1.0_f32,
             if hovered {
                 Color32::from_rgb(66, 72, 82)
+            } else if freq.is_some() {
+                Color32::from_rgb(56, 49, 34)
             } else {
                 Color32::from_rgb(35, 38, 44)
             },
@@ -449,6 +478,31 @@ fn wardogs_toggle_row(
             Pos2::new(rect.left() + 2.5, rect.bottom() - 1.0),
         );
         ui.painter().rect_filled(left_bar, 0.0, GOLD);
+    } else if let Some((_, intensity)) = freq {
+        let alpha = (80.0 + 100.0 * intensity).round() as u8;
+        let tick = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + 7.0),
+            Pos2::new(rect.left() + 2.0, rect.bottom() - 7.0),
+        );
+        ui.painter().rect_filled(
+            tick,
+            0.0,
+            Color32::from_rgba_unmultiplied(GOLD.r(), GOLD.g(), GOLD.b(), alpha),
+        );
+    }
+
+    if let Some((_, intensity)) = freq {
+        // Tiny subtle tactical pip in top-left corner so even ON rows hint frequent manual use
+        let alpha = (100.0 + 110.0 * intensity).round() as u8;
+        let pip = Rect::from_min_size(
+            Pos2::new(rect.left() + 5.0, rect.top() + 4.0),
+            Vec2::splat(3.0),
+        );
+        ui.painter().rect_filled(
+            pip,
+            0.0,
+            Color32::from_rgba_unmultiplied(GOLD_BRIGHT.r(), GOLD_BRIGHT.g(), GOLD_BRIGHT.b(), alpha),
+        );
     }
 
     let switch_w = 42.0;
@@ -503,8 +557,13 @@ fn wardogs_toggle_row(
         },
     );
 
+    let hover_txt = if let Some((count, _)) = freq {
+        format!("{hint}\n\n{freq_prefix} {count}×")
+    } else {
+        hint.to_string()
+    };
     let clicked = resp
-        .on_hover_text(hint)
+        .on_hover_text(hover_txt)
         .on_hover_cursor(CursorIcon::PointingHand)
         .clicked();
     if clicked {
@@ -521,19 +580,41 @@ fn wardogs_selector_row(
     options: &[&str],
     selected_idx: usize,
     compact: bool,
+    freq: Option<(u32, f32)>,
+    freq_prefix: &str,
 ) -> Option<usize> {
     let w = ui.available_width();
     let h = if compact { 60.0 } else { 40.0 };
     let (rect, row_resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
 
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(1), ROW_BG);
+        .rect_filled(rect, CornerRadius::same(1), subtle_freq_bg(ROW_BG, freq));
     ui.painter().rect_stroke(
         rect,
         CornerRadius::same(1),
-        Stroke::new(1.0_f32, Color32::from_rgb(35, 38, 44)),
+        Stroke::new(
+            1.0_f32,
+            if freq.is_some() {
+                Color32::from_rgb(56, 49, 34)
+            } else {
+                Color32::from_rgb(35, 38, 44)
+            },
+        ),
         egui::StrokeKind::Inside,
     );
+
+    if let Some((_, intensity)) = freq {
+        let alpha = (85.0 + 105.0 * intensity).round() as u8;
+        let tick = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + 7.0),
+            Pos2::new(rect.left() + 2.0, rect.bottom() - 7.0),
+        );
+        ui.painter().rect_filled(
+            tick,
+            0.0,
+            Color32::from_rgba_unmultiplied(GOLD.r(), GOLD.g(), GOLD.b(), alpha),
+        );
+    }
 
     let (ctrl_left, ctrl_right, ctrl_cy) = if compact {
         ui.painter().text(
@@ -635,7 +716,12 @@ fn wardogs_selector_row(
         }
     }
 
-    row_resp.on_hover_text(hint);
+    let hover_txt = if let Some((count, _)) = freq {
+        format!("{hint}\n\n{freq_prefix} {count}×")
+    } else {
+        hint.to_string()
+    };
+    row_resp.on_hover_text(hover_txt);
 
     if left_resp.clicked() {
         Some(if selected_idx == 0 {
@@ -796,9 +882,11 @@ fn draw_preset_card(
     lang: UiLang,
     mode: SmartMode,
     selected: bool,
+    has_saved_custom: bool,
     min_h: f32,
 ) -> bool {
     let is_custom = mode == SmartMode::Custom;
+    let s = i18n::tr(lang);
     let fill = if selected { GOLD_TINT_BG } else { ROW_BG };
     let stroke = if selected {
         Stroke::new(1.2_f32, GOLD)
@@ -819,12 +907,34 @@ fn draw_preset_card(
                 let title_col = if selected { GOLD_BRIGHT } else { TEXT_PRIMARY };
                 ui.label(display_text(i18n::preset_label(lang, mode), 12.6, title_col));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (b_bg, b_stroke, b_txt) = if selected {
-                        (Color32::from_rgb(66, 48, 12), GOLD, GOLD_BRIGHT)
+                    let (b_bg, b_stroke, b_txt, badge_text) = if selected {
+                        (
+                            Color32::from_rgb(66, 48, 12),
+                            GOLD,
+                            GOLD_BRIGHT,
+                            i18n::preset_badge(lang, mode),
+                        )
+                    } else if is_custom && has_saved_custom {
+                        (
+                            Color32::from_rgb(36, 32, 20),
+                            Color32::from_rgb(138, 108, 36),
+                            GOLD_BRIGHT,
+                            s.custom_saved_badge,
+                        )
                     } else if is_custom {
-                        (Color32::from_rgb(26, 28, 34), BORDER_SUBTLE, TEXT_DIM)
+                        (
+                            Color32::from_rgb(26, 28, 34),
+                            BORDER_SUBTLE,
+                            TEXT_DIM,
+                            i18n::preset_badge(lang, mode),
+                        )
                     } else {
-                        (Color32::from_rgb(22, 24, 28), BORDER_SUBTLE, TEXT_MUTED)
+                        (
+                            Color32::from_rgb(22, 24, 28),
+                            BORDER_SUBTLE,
+                            TEXT_MUTED,
+                            i18n::preset_badge(lang, mode),
+                        )
                     };
                     egui::Frame::new()
                         .fill(b_bg)
@@ -832,19 +942,20 @@ fn draw_preset_card(
                         .corner_radius(CornerRadius::same(1))
                         .inner_margin(egui::Margin::symmetric(6, 2))
                         .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(i18n::preset_badge(lang, mode))
-                                    .size(10.5)
-                                    .color(b_txt),
-                            );
+                            ui.label(RichText::new(badge_text).size(10.5).color(b_txt));
                         });
                 });
             });
 
             ui.add_space(4.0);
+            let desc_text = if is_custom && has_saved_custom {
+                s.custom_saved_desc
+            } else {
+                i18n::preset_desc(lang, mode)
+            };
             ui.add(
                 egui::Label::new(
-                    RichText::new(i18n::preset_desc(lang, mode))
+                    RichText::new(desc_text)
                         .size(12.4)
                         .color(if selected {
                             Color32::from_rgb(224, 228, 234)
@@ -926,6 +1037,7 @@ impl eframe::App for WatcherApp {
             is_win10_border,
             session_revives,
             last_game_hwnd,
+            update_state,
             logs,
         ) = {
             let g = self.shared.inner.lock().unwrap();
@@ -940,6 +1052,7 @@ impl eframe::App for WatcherApp {
                 g.is_win10_border_limitation,
                 g.session_revives,
                 g.last_game_hwnd,
+                g.update_state.clone(),
                 g.logs.iter().cloned().collect::<Vec<_>>(),
             )
         };
@@ -1083,7 +1196,64 @@ impl eframe::App for WatcherApp {
 
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| match self.active_tab {
+                    .show(ui, |ui| {
+                        // Subtle in-app update reminder banner (only if newer GitHub release is available & not dismissed)
+                        if let UpdateCheckState::Available(ref info) = update_state {
+                            if cfg.dismissed_update_tag.as_deref() != Some(info.tag.as_str()) {
+                                egui::Frame::new()
+                                    .fill(GOLD_TINT_BG)
+                                    .stroke(Stroke::new(1.0_f32, GOLD))
+                                    .corner_radius(CornerRadius::same(1))
+                                    .inner_margin(egui::Margin::symmetric(12, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(display_text(
+                                                format!("// {} {}", s.upd_available, info.tag),
+                                                12.4,
+                                                GOLD_BRIGHT,
+                                            ));
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if wardogs_action_button(ui, "×", false) {
+                                                        cfg.dismissed_update_tag =
+                                                            Some(info.tag.clone());
+                                                        app_cfg_changed = true;
+                                                    }
+                                                    if wardogs_action_button(ui, s.upd_notes, false)
+                                                    {
+                                                        updater::open_url_in_browser(
+                                                            &info.html_url,
+                                                        );
+                                                    }
+                                                    if wardogs_action_button(
+                                                        ui,
+                                                        s.upd_download,
+                                                        true,
+                                                    ) {
+                                                        updater::open_url_in_browser(
+                                                            &info.download_url,
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        if !info.summary_lines.is_empty() {
+                                            ui.add_space(4.0);
+                                            for line in &info.summary_lines {
+                                                ui.label(
+                                                    RichText::new(format!("• {line}"))
+                                                        .size(12.0)
+                                                        .color(Color32::from_rgb(220, 224, 232)),
+                                                );
+                                            }
+                                        }
+                                    });
+                                ui.add_space(8.0);
+                            }
+                        }
+
+                        match self.active_tab {
                         // -------------------------------------------------
                         // TAB 1: ОБЗОР (Status + 6 Presets + 4 Sensors)
                         // -------------------------------------------------
@@ -1217,6 +1387,7 @@ impl eframe::App for WatcherApp {
                             };
                             let min_card_h = if preset_cols == 3 { 92.0 } else { 84.0 };
 
+                            let has_saved_custom = cfg.has_saved_custom_preset();
                             for chunk in SmartMode::ALL.chunks(preset_cols) {
                                 if preset_cols == 1 {
                                     for &mode in chunk {
@@ -1225,9 +1396,13 @@ impl eframe::App for WatcherApp {
                                             lang,
                                             mode,
                                             cfg.smart_mode == mode,
+                                            has_saved_custom,
                                             min_card_h,
                                         ) {
-                                            if mode == SmartMode::Custom {
+                                            if mode == SmartMode::Custom
+                                                && (!has_saved_custom
+                                                    || cfg.smart_mode == SmartMode::Custom)
+                                            {
                                                 self.active_tab = ActiveTab::Settings;
                                             } else {
                                                 cfg.apply_preset(mode);
@@ -1247,9 +1422,13 @@ impl eframe::App for WatcherApp {
                                                 lang,
                                                 mode,
                                                 cfg.smart_mode == mode,
+                                                has_saved_custom,
                                                 min_card_h,
                                             ) {
-                                                if mode == SmartMode::Custom {
+                                                if mode == SmartMode::Custom
+                                                    && (!has_saved_custom
+                                                        || cfg.smart_mode == SmartMode::Custom)
+                                                {
                                                     self.active_tab = ActiveTab::Settings;
                                                 } else {
                                                     cfg.apply_preset(mode);
@@ -1544,6 +1723,8 @@ impl eframe::App for WatcherApp {
                                 &lang_labels,
                                 lang_idx,
                                 compact,
+                                None,
+                                s.freq_toggle_tooltip,
                             ) {
                                 cfg.language = UiLang::ALL[next];
                                 app_cfg_changed = true;
@@ -1570,8 +1751,11 @@ impl eframe::App for WatcherApp {
                                 &trig_labels,
                                 trig_idx,
                                 compact,
+                                cfg.manual_toggle_highlight("revive_trigger"),
+                                s.freq_toggle_tooltip,
                             ) {
                                 cfg.revive_trigger = ReviveTrigger::ALL[next];
+                                cfg.record_manual_toggle("revive_trigger");
                                 behavior_changed = true;
                             }
                             ui.add_space(3.0);
@@ -1584,12 +1768,16 @@ impl eframe::App for WatcherApp {
                                 &[s.poll_normal, s.poll_eco],
                                 poll_idx,
                                 compact,
+                                cfg.manual_toggle_highlight("poll_interval_ms"),
+                                s.freq_toggle_tooltip,
                             ) {
                                 cfg.poll_interval_ms = if next == 1 { 600 } else { 300 };
+                                cfg.record_manual_toggle("poll_interval_ms");
                                 behavior_changed = true;
                             }
                             ui.add_space(3.0);
 
+                            let h_focus = cfg.manual_toggle_highlight("bring_to_front");
                             if wardogs_toggle_row(
                                 ui,
                                 s.opt_focus,
@@ -1598,11 +1786,15 @@ impl eframe::App for WatcherApp {
                                 s.state_on,
                                 s.state_off,
                                 compact,
+                                h_focus,
+                                s.freq_toggle_tooltip,
                             ) {
+                                cfg.record_manual_toggle("bring_to_front");
                                 behavior_changed = true;
                             }
                             ui.add_space(3.0);
 
+                            let h_flash = cfg.manual_toggle_highlight("flash_taskbar");
                             if wardogs_toggle_row(
                                 ui,
                                 s.opt_flash,
@@ -1611,11 +1803,15 @@ impl eframe::App for WatcherApp {
                                 s.state_on,
                                 s.state_off,
                                 compact,
+                                h_flash,
+                                s.freq_toggle_tooltip,
                             ) {
+                                cfg.record_manual_toggle("flash_taskbar");
                                 behavior_changed = true;
                             }
                             ui.add_space(3.0);
 
+                            let h_toast = cfg.manual_toggle_highlight("toast_overlay");
                             if wardogs_toggle_row(
                                 ui,
                                 s.opt_toast,
@@ -1624,7 +1820,10 @@ impl eframe::App for WatcherApp {
                                 s.state_on,
                                 s.state_off,
                                 compact,
+                                h_toast,
+                                s.freq_toggle_tooltip,
                             ) {
+                                cfg.record_manual_toggle("toast_overlay");
                                 behavior_changed = true;
                             }
 
@@ -1634,6 +1833,7 @@ impl eframe::App for WatcherApp {
                             draw_section_header(ui, s.sec_smart, None);
                             ui.add_space(4.0);
 
+                            let h_media = cfg.manual_toggle_highlight("pause_media_on_wake");
                             if wardogs_toggle_row(
                                 ui,
                                 s.opt_pause_media,
@@ -1642,11 +1842,15 @@ impl eframe::App for WatcherApp {
                                 s.state_on,
                                 s.state_off,
                                 compact,
+                                h_media,
+                                s.freq_toggle_tooltip,
                             ) {
+                                cfg.record_manual_toggle("pause_media_on_wake");
                                 behavior_changed = true;
                             }
                             ui.add_space(3.0);
 
+                            let h_typing = cfg.manual_toggle_highlight("typing_guard");
                             if wardogs_toggle_row(
                                 ui,
                                 s.opt_typing_guard,
@@ -1655,11 +1859,15 @@ impl eframe::App for WatcherApp {
                                 s.state_on,
                                 s.state_off,
                                 compact,
+                                h_typing,
+                                s.freq_toggle_tooltip,
                             ) {
+                                cfg.record_manual_toggle("typing_guard");
                                 behavior_changed = true;
                             }
                             ui.add_space(3.0);
 
+                            let h_afk = cfg.manual_toggle_highlight("afk_repeat_alert");
                             if wardogs_toggle_row(
                                 ui,
                                 s.opt_afk_repeat,
@@ -1668,11 +1876,15 @@ impl eframe::App for WatcherApp {
                                 s.state_on,
                                 s.state_off,
                                 compact,
+                                h_afk,
+                                s.freq_toggle_tooltip,
                             ) {
+                                cfg.record_manual_toggle("afk_repeat_alert");
                                 behavior_changed = true;
                             }
                             ui.add_space(3.0);
 
+                            let h_fs = cfg.manual_toggle_highlight("respect_fullscreen_other");
                             if wardogs_toggle_row(
                                 ui,
                                 s.opt_respect_fs,
@@ -1681,11 +1893,15 @@ impl eframe::App for WatcherApp {
                                 s.state_on,
                                 s.state_off,
                                 compact,
+                                h_fs,
+                                s.freq_toggle_tooltip,
                             ) {
+                                cfg.record_manual_toggle("respect_fullscreen_other");
                                 behavior_changed = true;
                             }
                             ui.add_space(3.0);
 
+                            let h_bleed = cfg.manual_toggle_highlight("notify_on_bleedout");
                             if wardogs_toggle_row(
                                 ui,
                                 s.opt_bleedout,
@@ -1694,11 +1910,15 @@ impl eframe::App for WatcherApp {
                                 s.state_on,
                                 s.state_off,
                                 compact,
+                                h_bleed,
+                                s.freq_toggle_tooltip,
                             ) {
+                                cfg.record_manual_toggle("notify_on_bleedout");
                                 behavior_changed = true;
                             }
                             ui.add_space(3.0);
 
+                            let h_menu = cfg.manual_toggle_highlight("adaptive_menu_polling");
                             if wardogs_toggle_row(
                                 ui,
                                 s.opt_menu_slow,
@@ -1707,7 +1927,10 @@ impl eframe::App for WatcherApp {
                                 s.state_on,
                                 s.state_off,
                                 compact,
+                                h_menu,
+                                s.freq_toggle_tooltip,
                             ) {
+                                cfg.record_manual_toggle("adaptive_menu_polling");
                                 behavior_changed = true;
                             }
 
@@ -1717,6 +1940,7 @@ impl eframe::App for WatcherApp {
                             draw_section_header(ui, s.sec_audio, None);
                             ui.add_space(4.0);
 
+                            let h_sound = cfg.manual_toggle_highlight("play_sound");
                             if wardogs_toggle_row(
                                 ui,
                                 s.opt_sound,
@@ -1725,7 +1949,10 @@ impl eframe::App for WatcherApp {
                                 s.state_on,
                                 s.state_off,
                                 compact,
+                                h_sound,
+                                s.freq_toggle_tooltip,
                             ) {
+                                cfg.record_manual_toggle("play_sound");
                                 behavior_changed = true;
                             }
                             ui.add_space(3.0);
@@ -1747,8 +1974,11 @@ impl eframe::App for WatcherApp {
                                 &prof_labels,
                                 prof_idx,
                                 compact,
+                                cfg.manual_toggle_highlight("sound_profile"),
+                                s.freq_toggle_tooltip,
                             ) {
                                 cfg.sound_profile = SoundProfile::ALL[next];
+                                cfg.record_manual_toggle("sound_profile");
                                 behavior_changed = true;
                                 sound::play_event(
                                     cfg.sound_profile,
@@ -1823,6 +2053,8 @@ impl eframe::App for WatcherApp {
                                 s.state_on,
                                 s.state_off,
                                 compact,
+                                None,
+                                s.freq_toggle_tooltip,
                             ) {
                                 match system::set_autostart_enabled(cfg.autostart_windows) {
                                     Ok(()) => {
@@ -1849,6 +2081,8 @@ impl eframe::App for WatcherApp {
                                 s.state_on,
                                 s.state_off,
                                 compact,
+                                None,
+                                s.freq_toggle_tooltip,
                             ) {
                                 app_cfg_changed = true;
                             }
@@ -1862,6 +2096,8 @@ impl eframe::App for WatcherApp {
                                 s.state_on,
                                 s.state_off,
                                 compact,
+                                None,
+                                s.freq_toggle_tooltip,
                             ) {
                                 app_cfg_changed = true;
                             }
@@ -1875,8 +2111,35 @@ impl eframe::App for WatcherApp {
                                 s.state_on,
                                 s.state_off,
                                 compact,
+                                None,
+                                s.freq_toggle_tooltip,
                             ) {
                                 app_cfg_changed = true;
+                            }
+                            ui.add_space(3.0);
+
+                            if wardogs_toggle_row(
+                                ui,
+                                s.opt_check_updates,
+                                s.opt_check_updates_hint,
+                                &mut cfg.check_updates_on_startup,
+                                s.state_on,
+                                s.state_off,
+                                compact,
+                                None,
+                                s.freq_toggle_tooltip,
+                            ) {
+                                app_cfg_changed = true;
+                            }
+
+                            if !cfg.manual_toggles.is_empty() {
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    if wardogs_action_button(ui, s.btn_reset_freq, false) {
+                                        cfg.clear_manual_toggles();
+                                        app_cfg_changed = true;
+                                    }
+                                });
                             }
                         }
 
@@ -1989,9 +2252,57 @@ impl eframe::App for WatcherApp {
                                             .size(11.5)
                                             .color(TEXT_DIM),
                                     );
+                                    ui.add_space(8.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        let checking =
+                                            matches!(update_state, UpdateCheckState::Checking);
+                                        if wardogs_action_button(
+                                            ui,
+                                            if checking {
+                                                s.upd_checking
+                                            } else {
+                                                s.upd_check_now
+                                            },
+                                            false,
+                                        ) && !checking
+                                        {
+                                            updater::spawn_update_check(
+                                                Arc::clone(&self.shared),
+                                                true,
+                                            );
+                                        }
+                                        match &update_state {
+                                            UpdateCheckState::UpToDate => {
+                                                ui.label(
+                                                    RichText::new(s.upd_up_to_date)
+                                                        .size(12.0)
+                                                        .color(EMERALD),
+                                                );
+                                            }
+                                            UpdateCheckState::Available(info) => {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} {}",
+                                                        s.upd_available, info.tag
+                                                    ))
+                                                    .size(12.0)
+                                                    .color(GOLD_BRIGHT),
+                                                );
+                                            }
+                                            UpdateCheckState::Failed(_) => {
+                                                ui.label(
+                                                    RichText::new(s.upd_failed)
+                                                        .size(12.0)
+                                                        .color(TEXT_DIM),
+                                                );
+                                            }
+                                            _ => {}
+                                        }
+                                    });
                                 });
                         }
-                    });
+                    };
+                });
             });
 
         if behavior_changed || app_cfg_changed {

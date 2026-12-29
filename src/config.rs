@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -200,7 +201,7 @@ impl SoundProfile {
 }
 
 /// Набор игровых параметров, полностью определяющих пресет (без системных настроек вроде громкости и автозапуска).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresetProfile {
     pub revive_trigger: ReviveTrigger,
     pub poll_interval_ms: u64,
@@ -336,6 +337,12 @@ pub struct Config {
     pub minimize_to_tray: bool,
     pub start_minimized: bool,
     pub autostart_windows: bool,
+    pub check_updates_on_startup: bool,
+    pub dismissed_update_tag: Option<String>,
+
+    // Сохранённый пользовательский пресет и счётчик ручных переключений (не влияют на определение пресета)
+    pub custom_preset: Option<PresetProfile>,
+    pub manual_toggles: BTreeMap<String, u32>,
 
     pub thresholds: Thresholds,
 }
@@ -399,6 +406,10 @@ impl Default for Config {
             minimize_to_tray: true,
             start_minimized: false,
             autostart_windows: false,
+            check_updates_on_startup: true,
+            dismissed_update_tag: None,
+            custom_preset: None,
+            manual_toggles: BTreeMap::new(),
             thresholds: Thresholds::default(),
         }
     }
@@ -491,24 +502,77 @@ impl Config {
         }
     }
 
+    fn apply_profile_fields(&mut self, p: PresetProfile) {
+        self.revive_trigger = p.revive_trigger;
+        self.poll_interval_ms = p.poll_interval_ms;
+        self.adaptive_menu_polling = p.adaptive_menu_polling;
+        self.bring_to_front = p.bring_to_front;
+        self.play_sound = p.play_sound;
+        self.flash_taskbar = p.flash_taskbar;
+        self.toast_overlay = p.toast_overlay;
+        self.respect_fullscreen_other = p.respect_fullscreen_other;
+        self.notify_on_bleedout = p.notify_on_bleedout;
+        self.pause_media_on_wake = p.pause_media_on_wake;
+        self.typing_guard = p.typing_guard;
+        self.afk_repeat_alert = p.afk_repeat_alert;
+        self.sound_profile = p.sound_profile;
+    }
+
     pub fn apply_preset(&mut self, mode: SmartMode) {
         if let Some(p) = mode.profile() {
-            self.revive_trigger = p.revive_trigger;
-            self.poll_interval_ms = p.poll_interval_ms;
-            self.adaptive_menu_polling = p.adaptive_menu_polling;
-            self.bring_to_front = p.bring_to_front;
-            self.play_sound = p.play_sound;
-            self.flash_taskbar = p.flash_taskbar;
-            self.toast_overlay = p.toast_overlay;
-            self.respect_fullscreen_other = p.respect_fullscreen_other;
-            self.notify_on_bleedout = p.notify_on_bleedout;
-            self.pause_media_on_wake = p.pause_media_on_wake;
-            self.typing_guard = p.typing_guard;
-            self.afk_repeat_alert = p.afk_repeat_alert;
-            self.sound_profile = p.sound_profile;
+            self.apply_profile_fields(p);
             self.smart_mode = mode;
+        } else if let Some(saved) = self.custom_preset {
+            self.apply_profile_fields(saved);
+            self.smart_mode = self.detect_matching_preset();
         } else {
             self.smart_mode = SmartMode::Custom;
+        }
+    }
+
+    pub fn has_saved_custom_preset(&self) -> bool {
+        self.custom_preset.is_some()
+    }
+
+    /// Увеличивает счётчик ТОЛЬКО для ручного переключения конкретной настройки пользователем.
+    /// Переключение пресетов этот счётчик никогда не трогает.
+    pub fn record_manual_toggle(&mut self, key: &str) {
+        let entry = self.manual_toggles.entry(key.to_string()).or_insert(0);
+        *entry = entry.saturating_add(1);
+    }
+
+    pub fn clear_manual_toggles(&mut self) {
+        self.manual_toggles.clear();
+    }
+
+    /// Возвращает `(count, intensity 0.35..=1.0)`, если опция входит в топ-4
+    /// наиболее часто переключаемых вручную и нажималась не менее 3 раз.
+    pub fn manual_toggle_highlight(&self, key: &str) -> Option<(u32, f32)> {
+        const MIN_TOGGLES: u32 = 3;
+        const MAX_HIGHLIGHTED: usize = 4;
+
+        let count = *self.manual_toggles.get(key)?;
+        if count < MIN_TOGGLES {
+            return None;
+        }
+        let mut ranked: Vec<(&String, u32)> = self
+            .manual_toggles
+            .iter()
+            .filter(|(_, &v)| v >= MIN_TOGGLES)
+            .map(|(k, &v)| (k, v))
+            .collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        let top_max = ranked.first()?.1.max(MIN_TOGGLES) as f32;
+        if ranked
+            .iter()
+            .take(MAX_HIGHLIGHTED)
+            .any(|(k, _)| k.as_str() == key)
+        {
+            let ratio = (count as f32 / top_max).clamp(0.0, 1.0);
+            let intensity = 0.35 + 0.65 * ratio;
+            Some((count, intensity))
+        } else {
+            None
         }
     }
 
@@ -525,6 +589,9 @@ impl Config {
     pub fn sync_preset_from_settings(&mut self) {
         self.sound_volume = self.sound_volume.clamp(20, 100);
         self.smart_mode = self.detect_matching_preset();
+        if self.smart_mode == SmartMode::Custom {
+            self.custom_preset = Some(self.current_profile());
+        }
     }
 
     pub fn load_or_create(path: &Path) -> Result<Self, String> {
@@ -616,5 +683,67 @@ top_vignette_max_avg_lum = 14.0
             cfg.afk_repeat_alert = !cfg.afk_repeat_alert;
             assert_eq!(cfg.detect_matching_preset(), SmartMode::Custom);
         }
+    }
+
+    #[test]
+    fn test_custom_preset_save_and_restore() {
+        let mut cfg = Config::default();
+        assert!(!cfg.has_saved_custom_preset());
+
+        // Customize a couple of behavior fields manually
+        cfg.pause_media_on_wake = true;
+        cfg.notify_on_bleedout = true;
+        cfg.sync_preset_from_settings();
+        assert_eq!(cfg.smart_mode, SmartMode::Custom);
+        assert!(cfg.has_saved_custom_preset());
+
+        // Switch away to EcoMonitor
+        cfg.apply_preset(SmartMode::EcoMonitor);
+        assert_eq!(cfg.smart_mode, SmartMode::EcoMonitor);
+        assert!(!cfg.pause_media_on_wake);
+        assert_eq!(cfg.poll_interval_ms, 600);
+
+        // Restore Custom preset
+        cfg.apply_preset(SmartMode::Custom);
+        assert_eq!(cfg.smart_mode, SmartMode::Custom);
+        assert!(cfg.pause_media_on_wake);
+        assert!(cfg.notify_on_bleedout);
+        assert_eq!(cfg.poll_interval_ms, 300);
+    }
+
+    #[test]
+    fn test_manual_toggle_tracking_and_top4_highlight() {
+        let mut cfg = Config::default();
+        // Preset switches never touch manual_toggles
+        cfg.apply_preset(SmartMode::CinemaMode);
+        cfg.apply_preset(SmartMode::EcoMonitor);
+        assert!(cfg.manual_toggles.is_empty());
+
+        for _ in 0..2 {
+            cfg.record_manual_toggle("bring_to_front");
+        }
+        assert!(cfg.manual_toggle_highlight("bring_to_front").is_none());
+
+        cfg.record_manual_toggle("bring_to_front");
+        assert!(cfg.manual_toggle_highlight("bring_to_front").is_some());
+
+        // Add 5 keys >= 3; only top 4 should highlight
+        for _ in 0..8 {
+            cfg.record_manual_toggle("pause_media_on_wake");
+        }
+        for _ in 0..6 {
+            cfg.record_manual_toggle("typing_guard");
+        }
+        for _ in 0..5 {
+            cfg.record_manual_toggle("play_sound");
+        }
+        for _ in 0..4 {
+            cfg.record_manual_toggle("toast_overlay");
+        }
+        assert!(cfg.manual_toggle_highlight("pause_media_on_wake").is_some());
+        assert!(cfg.manual_toggle_highlight("typing_guard").is_some());
+        assert!(cfg.manual_toggle_highlight("play_sound").is_some());
+        assert!(cfg.manual_toggle_highlight("toast_overlay").is_some());
+        assert!(cfg.manual_toggle_highlight("bring_to_front").is_none());
     }
 }

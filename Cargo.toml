@@ -1,6 +1,6 @@
 [package]
 name = "wardogs-revive-watcher"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Anti-cheat-safe Windows Graphics Capture revive watcher for WARDOGS with GUI, system tray, and smart modes"
 
@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 toml = "0.8"
 
 [target.'cfg(windows)'.dependencies]
@@ -31,6 +32,7 @@ windows = { version = "0.101.0", features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
+    "Win32_Networking_WinHttp",
     "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",

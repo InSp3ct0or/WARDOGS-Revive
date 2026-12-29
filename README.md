@@ -78,7 +78,7 @@ Every gameplay toggle is visible under **SETTINGS** and stays **two-way synced**
 | **FULL REVIVE ONLY** | On feet / defib | `0.3s` | On | Ignores early revive progress; returns only when you're fully back up |
 | **CINEMA / YOUTUBE** | Revive start | `0.3s` | Smart | Respects fullscreen video, **auto-pauses media**, respawn alert, AFK repeat |
 | **ECO MODE** | Revive start | `0.6s` | On | Half background polling rate in match & `1.5s` in menu; Short Radio chime |
-| **CUSTOM MODE** | Custom | Custom | Custom | Automatically selected for any manual combination of settings |
+| **CUSTOM MODE** | Custom | Custom | Custom | Auto-saved in `config.toml` — click anytime in Overview or Tray to restore your personal setup |
 
 ---
 
@@ -89,6 +89,8 @@ Every gameplay toggle is visible under **SETTINGS** and stays **two-way synced**
 4. **AFK Repeat Reminder** — if WARDOGS is still in the background `3.5s` after revive, replays the alert up to 2 more times until you return.
 5. **Synthesized Tactical Audio (44.1 kHz WAV via `PlaySoundW`)** — 3 themes (*Tactical Medic*, *Short Radio*, *Soft Ping*), 3 context events (**Revive**, **Quiet**, **Respawn**), `20–100%` volume slider, and instant preview buttons.
 6. **Windows Startup (in Tray) + Dark Owner-Drawn Tray Menu** — `HKCU\...\Run` with `--minimized`, smart `config.toml` resolution next to the `.exe` (with `%APPDATA%\WARDOGS-Revive` fallback), session revive counter, and a dark `MF_OWNERDRAW` tray menu with section headers and cascading submenus.
+7. **Saved Custom Preset & Subtle Manual-Toggle Highlights** — your manual setup is auto-saved in `config.toml` and restored in 1 click from Overview or Tray. Options you frequently toggle **manually** (at least 3×, top 4 — ignoring preset switches) get a subtle golden accent so you can spot them immediately.
+8. **Optional In-App Update Notifier (WinHTTP)** — one quiet read-only `GET` to GitHub Releases on startup (can be disabled in Settings). Never auto-downloads or modifies the `.exe`; just shows a compact dark-gold banner with release highlights and a direct download button.
 
 ---
 
