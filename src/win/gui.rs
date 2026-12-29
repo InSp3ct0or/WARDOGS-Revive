@@ -27,6 +27,7 @@ const GOLD: Color32 = Color32::from_rgb(229, 169, 26);
 const GOLD_BRIGHT: Color32 = Color32::from_rgb(245, 195, 68);
 const GOLD_TINT_BG: Color32 = Color32::from_rgb(38, 30, 15);
 const EMERALD: Color32 = Color32::from_rgb(34, 197, 94);
+const FREQ_CYAN: Color32 = Color32::from_rgb(86, 174, 218);
 const ORANGE_ALERT: Color32 = Color32::from_rgb(249, 115, 22);
 const RED_ALERT: Color32 = Color32::from_rgb(239, 68, 68);
 const BORDER_SUBTLE: Color32 = Color32::from_rgb(43, 46, 52);
@@ -151,6 +152,7 @@ impl WatcherApp {
         shared: Arc<SharedState>,
         tray: TrayHandle,
         start_minimized: bool,
+        start_in_settings: bool,
     ) -> Self {
         install_cyrillic_fonts(&cc.egui_ctx);
         apply_wardogs_theme(&cc.egui_ctx);
@@ -169,7 +171,7 @@ impl WatcherApp {
         let should_check_updates = if let Ok(mut g) = shared.inner.lock() {
             g.egui_ctx = Some(cc.egui_ctx.clone());
             g.config.autostart_windows = real_autostart;
-            g.config.check_updates_on_startup
+            g.config.check_updates_on_startup && matches!(g.update_state, UpdateCheckState::Idle)
         } else {
             false
         };
@@ -183,7 +185,11 @@ impl WatcherApp {
             start_minimized,
             hwnd_captured: false,
             did_initial_hide: false,
-            active_tab: ActiveTab::Overview,
+            active_tab: if start_in_settings {
+                ActiveTab::Settings
+            } else {
+                ActiveTab::Overview
+            },
             saved_until: None,
             logo_tex,
         }
@@ -421,16 +427,49 @@ fn draw_wardogs_switch(painter: &egui::Painter, rect: Rect, on: bool, hovered: b
 
 fn subtle_freq_bg(base: Color32, freq: Option<(u32, f32)>) -> Color32 {
     if let Some((_, intensity)) = freq {
-        let dr = (6.0 + 5.0 * intensity).round() as u8;
-        let dg = (4.0 + 3.0 * intensity).round() as u8;
+        let dg = (3.0 + 3.0 * intensity).round() as u8;
+        let db = (7.0 + 5.0 * intensity).round() as u8;
         Color32::from_rgb(
-            base.r().saturating_add(dr),
+            base.r().saturating_sub(1),
             base.g().saturating_add(dg),
-            base.b().saturating_sub(1),
+            base.b().saturating_add(db),
         )
     } else {
         base
     }
+}
+
+/// Draws a crisp, subtle cool-cyan tactical diamond + `×N` badge (completely distinct from gold ON/OFF switches).
+fn draw_freq_badge(painter: &egui::Painter, right_x: f32, cy: f32, count: u32, intensity: f32) {
+    let alpha = (135.0 + 95.0 * intensity).round() as u8;
+    let col = Color32::from_rgba_unmultiplied(FREQ_CYAN.r(), FREQ_CYAN.g(), FREQ_CYAN.b(), alpha);
+
+    let txt = format!("×{count}");
+    let font = FontId::new(10.8, FontFamily::Monospace);
+    let galley = painter.layout_no_wrap(txt.clone(), font.clone(), col);
+    let text_w = galley.size().x;
+
+    painter.text(
+        Pos2::new(right_x, cy),
+        Align2::RIGHT_CENTER,
+        txt,
+        font,
+        col,
+    );
+
+    // Small 4-point tactical diamond just to the left of `×N`
+    let dc = Pos2::new(right_x - text_w - 7.5, cy);
+    let r = 3.2_f32;
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(dc.x, dc.y - r),
+            Pos2::new(dc.x + r, dc.y),
+            Pos2::new(dc.x, dc.y + r),
+            Pos2::new(dc.x - r, dc.y),
+        ],
+        col,
+        Stroke::NONE,
+    ));
 }
 
 fn wardogs_toggle_row(
@@ -464,7 +503,7 @@ fn wardogs_toggle_row(
             if hovered {
                 Color32::from_rgb(66, 72, 82)
             } else if freq.is_some() {
-                Color32::from_rgb(56, 49, 34)
+                Color32::from_rgb(44, 62, 76)
             } else {
                 Color32::from_rgb(35, 38, 44)
             },
@@ -472,37 +511,13 @@ fn wardogs_toggle_row(
         egui::StrokeKind::Inside,
     );
 
+    // Left bar is reserved EXCLUSIVELY for ON/OFF state (WARDOGS gold)
     if *value {
         let left_bar = Rect::from_min_max(
             Pos2::new(rect.left(), rect.top() + 1.0),
             Pos2::new(rect.left() + 2.5, rect.bottom() - 1.0),
         );
         ui.painter().rect_filled(left_bar, 0.0, GOLD);
-    } else if let Some((_, intensity)) = freq {
-        let alpha = (80.0 + 100.0 * intensity).round() as u8;
-        let tick = Rect::from_min_max(
-            Pos2::new(rect.left(), rect.top() + 7.0),
-            Pos2::new(rect.left() + 2.0, rect.bottom() - 7.0),
-        );
-        ui.painter().rect_filled(
-            tick,
-            0.0,
-            Color32::from_rgba_unmultiplied(GOLD.r(), GOLD.g(), GOLD.b(), alpha),
-        );
-    }
-
-    if let Some((_, intensity)) = freq {
-        // Tiny subtle tactical pip in top-left corner so even ON rows hint frequent manual use
-        let alpha = (100.0 + 110.0 * intensity).round() as u8;
-        let pip = Rect::from_min_size(
-            Pos2::new(rect.left() + 5.0, rect.top() + 4.0),
-            Vec2::splat(3.0),
-        );
-        ui.painter().rect_filled(
-            pip,
-            0.0,
-            Color32::from_rgba_unmultiplied(GOLD_BRIGHT.r(), GOLD_BRIGHT.g(), GOLD_BRIGHT.b(), alpha),
-        );
     }
 
     let switch_w = 42.0;
@@ -541,9 +556,15 @@ fn wardogs_toggle_row(
     };
 
     // Label (clipped safely so narrow window never overflows)
+    let badge_reserve = if let Some((cnt, intensity)) = freq {
+        draw_freq_badge(ui.painter(), label_max_x - 2.0, rect.center().y, cnt, intensity);
+        42.0
+    } else {
+        0.0
+    };
     let clip = Rect::from_min_max(
         Pos2::new(rect.left() + 12.0, rect.top()),
-        Pos2::new(label_max_x.max(rect.left() + 40.0), rect.bottom()),
+        Pos2::new((label_max_x - badge_reserve).max(rect.left() + 40.0), rect.bottom()),
     );
     ui.painter().with_clip_rect(clip).text(
         Pos2::new(rect.left() + 12.0, rect.center().y),
@@ -595,26 +616,13 @@ fn wardogs_selector_row(
         Stroke::new(
             1.0_f32,
             if freq.is_some() {
-                Color32::from_rgb(56, 49, 34)
+                Color32::from_rgb(44, 62, 76)
             } else {
                 Color32::from_rgb(35, 38, 44)
             },
         ),
         egui::StrokeKind::Inside,
     );
-
-    if let Some((_, intensity)) = freq {
-        let alpha = (85.0 + 105.0 * intensity).round() as u8;
-        let tick = Rect::from_min_max(
-            Pos2::new(rect.left(), rect.top() + 7.0),
-            Pos2::new(rect.left() + 2.0, rect.bottom() - 7.0),
-        );
-        ui.painter().rect_filled(
-            tick,
-            0.0,
-            Color32::from_rgba_unmultiplied(GOLD.r(), GOLD.g(), GOLD.b(), alpha),
-        );
-    }
 
     let (ctrl_left, ctrl_right, ctrl_cy) = if compact {
         ui.painter().text(
@@ -624,6 +632,9 @@ fn wardogs_selector_row(
             FontId::new(12.2, FontFamily::Proportional),
             TEXT_MUTED,
         );
+        if let Some((cnt, intensity)) = freq {
+            draw_freq_badge(ui.painter(), rect.right() - 12.0, rect.top() + 14.0, cnt, intensity);
+        }
         (rect.left() + 10.0, rect.right() - 10.0, rect.top() + 38.0)
     } else {
         let div_x = rect.left() + w * 0.46;
@@ -634,7 +645,15 @@ fn wardogs_selector_row(
             ],
             Stroke::new(1.0_f32, BORDER_SUBTLE),
         );
-        ui.painter().text(
+        if let Some((cnt, intensity)) = freq {
+            draw_freq_badge(ui.painter(), div_x - 10.0, rect.center().y, cnt, intensity);
+        }
+        let clip_w = if freq.is_some() { div_x - 52.0 } else { div_x - 10.0 };
+        let clip = Rect::from_min_max(
+            Pos2::new(rect.left() + 12.0, rect.top()),
+            Pos2::new(clip_w.max(rect.left() + 40.0), rect.bottom()),
+        );
+        ui.painter().with_clip_rect(clip).text(
             Pos2::new(rect.left() + 12.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
@@ -2132,7 +2151,7 @@ impl eframe::App for WatcherApp {
                                 app_cfg_changed = true;
                             }
 
-                            if !cfg.manual_toggles.is_empty() {
+                            if cfg.has_manual_toggles() {
                                 ui.add_space(8.0);
                                 ui.horizontal(|ui| {
                                     if wardogs_action_button(ui, s.btn_reset_freq, false) {
@@ -2329,6 +2348,7 @@ pub fn run_gui(
     shared: Arc<SharedState>,
     tray: TrayHandle,
     start_minimized: bool,
+    start_in_settings: bool,
 ) -> Result<(), String> {
     const ICON_64: &[u8] = include_bytes!("../../assets/icon_64x64.rgba");
     let app_icon = Arc::new(egui::IconData {
@@ -2349,7 +2369,15 @@ pub fn run_gui(
     eframe::run_native(
         APP_WINDOW_TITLE,
         options,
-        Box::new(move |cc| Ok(Box::new(WatcherApp::new(cc, shared, tray, start_minimized)))),
+        Box::new(move |cc| {
+            Ok(Box::new(WatcherApp::new(
+                cc,
+                shared,
+                tray,
+                start_minimized,
+                start_in_settings,
+            )))
+        }),
     )
     .map_err(|e| format!("Ошибка запуска окна: {e}"))
 }

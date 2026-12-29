@@ -80,7 +80,7 @@ fn main() {
     let wants_console = raw_args.iter().any(|a| {
         matches!(
             a.as_str(),
-            "--help" | "-h" | "--probe" | "--cli" | "--test-tray"
+            "--help" | "-h" | "--probe" | "--cli" | "--test-tray" | "--test-updater"
         )
     });
     if wants_console {
@@ -92,6 +92,9 @@ fn main() {
     let mut probe_secs: Option<u64> = None;
     let mut cli_mode = false;
     let mut test_tray = false;
+    let mut test_updater = false;
+    let mut demo_update = false;
+    let mut demo_settings = false;
     let mut force_minimized = false;
 
     while let Some(arg) = args.next() {
@@ -102,6 +105,9 @@ fn main() {
             }
             "--cli" => cli_mode = true,
             "--test-tray" => test_tray = true,
+            "--test-updater" => test_updater = true,
+            "--demo-update" => demo_update = true,
+            "--demo-settings" => demo_settings = true,
             "--minimized" => force_minimized = true,
             "--config" => {
                 if let Some(p) = args.next() {
@@ -142,6 +148,25 @@ fn main() {
         return;
     }
 
+    if test_updater {
+        match win::updater::fetch_latest_release_against("0.1.0") {
+            Ok(Some(info)) => {
+                println!("[OK] Found release: {}", info.tag);
+                println!("     download_url: {}", info.download_url);
+                println!("     html_url: {}", info.html_url);
+                for line in &info.summary_lines {
+                    println!("     bullet: {line}");
+                }
+            }
+            Ok(None) => println!("[OK] No newer release found."),
+            Err(e) => {
+                eprintln!("[ERROR] Updater failed: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     let cfg = match config::Config::load_or_create(&config_path) {
         Ok(c) => c,
         Err(e) => {
@@ -173,6 +198,20 @@ fn main() {
         config_path,
         start_minimized,
     ));
+    if demo_update {
+        if let Ok(mut g) = shared.inner.lock() {
+            g.update_state = win::updater::UpdateCheckState::Available(win::updater::UpdateInfo {
+                tag: "v0.4.0".to_string(),
+                html_url: win::updater::REPO_RELEASES_URL.to_string(),
+                download_url: win::updater::DIRECT_EXE_URL.to_string(),
+                summary_lines: vec![
+                    "Saved Custom Preset: 1-click restore from Overview and Tray".to_string(),
+                    "Smart forgetting for frequently toggled settings (7-day decay)".to_string(),
+                    "Built-in WinHTTP version check with release highlights".to_string(),
+                ],
+            });
+        }
+    }
     let (tray, tray_join) = match win::tray::spawn_tray(Arc::clone(&shared)) {
         Ok(pair) => pair,
         Err(e) => {
@@ -188,7 +227,12 @@ fn main() {
         .spawn(move || win::runner::run_watch_background(watcher_shared, watcher_tray))
         .expect("failed to spawn watcher thread");
 
-    let gui_res = win::gui::run_gui(Arc::clone(&shared), tray.clone(), start_minimized);
+    let gui_res = win::gui::run_gui(
+        Arc::clone(&shared),
+        tray.clone(),
+        start_minimized,
+        demo_settings,
+    );
 
     shared
         .stop_requested

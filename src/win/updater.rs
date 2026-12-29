@@ -119,7 +119,7 @@ pub fn extract_release_summary(body: &str, max_lines: usize) -> Vec<String> {
     out
 }
 
-fn fetch_latest_release() -> Result<Option<UpdateInfo>, String> {
+pub fn fetch_latest_release_against(current_version: &str) -> Result<Option<UpdateInfo>, String> {
     let session = unsafe {
         WinHttpOpen(
             w!("WARDOGS-Revive"),
@@ -239,7 +239,7 @@ fn fetch_latest_release() -> Result<Option<UpdateInfo>, String> {
     let release: GithubRelease =
         serde_json::from_slice(&body).map_err(|e| format!("JSON parse error: {e}"))?;
 
-    if !is_newer_version(CURRENT_VERSION, &release.tag_name) {
+    if !is_newer_version(current_version, &release.tag_name) {
         return Ok(None);
     }
 
@@ -278,7 +278,7 @@ pub fn spawn_update_check(shared: Arc<SharedState>, manual: bool) {
 
     let _ = std::thread::Builder::new()
         .name("wardogs-updater".to_string())
-        .spawn(move || match fetch_latest_release() {
+        .spawn(move || match fetch_latest_release_against(CURRENT_VERSION) {
             Ok(Some(info)) => {
                 if let Ok(mut g) = shared.inner.lock() {
                     if manual && g.config.dismissed_update_tag.as_deref() == Some(&info.tag) {

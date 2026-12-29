@@ -2,6 +2,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum UiLang {
@@ -340,9 +348,9 @@ pub struct Config {
     pub check_updates_on_startup: bool,
     pub dismissed_update_tag: Option<String>,
 
-    // Сохранённый пользовательский пресет и счётчик ручных переключений (не влияют на определение пресета)
+    // Сохранённый пользовательский пресет и история ручных переключений с авто-забыванием (7-дневный полураспад)
     pub custom_preset: Option<PresetProfile>,
-    pub manual_toggles: BTreeMap<String, u32>,
+    pub manual_toggle_history: BTreeMap<String, Vec<u64>>,
 
     pub thresholds: Thresholds,
 }
@@ -409,7 +417,7 @@ impl Default for Config {
             check_updates_on_startup: true,
             dismissed_update_tag: None,
             custom_preset: None,
-            manual_toggles: BTreeMap::new(),
+            manual_toggle_history: BTreeMap::new(),
             thresholds: Thresholds::default(),
         }
     }
@@ -534,46 +542,93 @@ impl Config {
         self.custom_preset.is_some()
     }
 
-    /// Увеличивает счётчик ТОЛЬКО для ручного переключения конкретной настройки пользователем.
+    /// Увеличивает историю ТОЛЬКО для ручного переключения конкретной настройки пользователем.
     /// Переключение пресетов этот счётчик никогда не трогает.
+    /// Записи старше 21 дня автоматически удаляются (эффект «забывания»).
     pub fn record_manual_toggle(&mut self, key: &str) {
-        let entry = self.manual_toggles.entry(key.to_string()).or_insert(0);
-        *entry = entry.saturating_add(1);
+        self.record_manual_toggle_at(key, now_unix_secs());
+    }
+
+    pub fn record_manual_toggle_at(&mut self, key: &str, now_secs: u64) {
+        const MAX_AGE_SECS: u64 = 21 * 86_400;
+        const MAX_KEEP: usize = 24;
+
+        let list = self
+            .manual_toggle_history
+            .entry(key.to_string())
+            .or_default();
+        list.retain(|&ts| now_secs.saturating_sub(ts) <= MAX_AGE_SECS);
+        list.push(now_secs);
+        if list.len() > MAX_KEEP {
+            let drop_n = list.len() - MAX_KEEP;
+            list.drain(0..drop_n);
+        }
+    }
+
+    pub fn has_manual_toggles(&self) -> bool {
+        !self.manual_toggle_history.is_empty()
     }
 
     pub fn clear_manual_toggles(&mut self) {
-        self.manual_toggles.clear();
+        self.manual_toggle_history.clear();
     }
 
-    /// Возвращает `(count, intensity 0.35..=1.0)`, если опция входит в топ-4
-    /// наиболее часто переключаемых вручную и нажималась не менее 3 раз.
+    /// Возвращает `(recent_count, intensity 0.35..=1.0)` для топ-4 настроек, которые
+    /// активно переключались вручную в последнее время (полураспад 7 дней, порог score >= 2.2).
+    /// Если настройку перестали трогать, через ~5–10 дней её вес падает ниже порога и подсветка исчезает сама.
     pub fn manual_toggle_highlight(&self, key: &str) -> Option<(u32, f32)> {
-        const MIN_TOGGLES: u32 = 3;
+        self.manual_toggle_highlight_at(key, now_unix_secs())
+    }
+
+    pub fn manual_toggle_highlight_at(&self, key: &str, now_secs: u64) -> Option<(u32, f32)> {
+        const HALF_LIFE_DAYS: f32 = 7.0;
+        const MAX_AGE_SECS: u64 = 21 * 86_400;
+        const MIN_SCORE: f32 = 2.2;
         const MAX_HIGHLIGHTED: usize = 4;
 
-        let count = *self.manual_toggles.get(key)?;
-        if count < MIN_TOGGLES {
-            return None;
-        }
-        let mut ranked: Vec<(&String, u32)> = self
-            .manual_toggles
+        let score_of = |timestamps: &[u64]| -> (u32, f32) {
+            let mut recent_count = 0u32;
+            let mut score = 0.0_f32;
+            for &ts in timestamps {
+                let age_secs = now_secs.saturating_sub(ts);
+                if age_secs > MAX_AGE_SECS {
+                    continue;
+                }
+                recent_count = recent_count.saturating_add(1);
+                let age_days = age_secs as f32 / 86_400.0;
+                score += 0.5_f32.powf(age_days / HALF_LIFE_DAYS);
+            }
+            (recent_count, score)
+        };
+
+        let mut ranked: Vec<(&String, u32, f32)> = self
+            .manual_toggle_history
             .iter()
-            .filter(|(_, &v)| v >= MIN_TOGGLES)
-            .map(|(k, &v)| (k, v))
+            .filter_map(|(k, v)| {
+                let (cnt, sc) = score_of(v);
+                if sc >= MIN_SCORE {
+                    Some((k, cnt, sc))
+                } else {
+                    None
+                }
+            })
             .collect();
-        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-        let top_max = ranked.first()?.1.max(MIN_TOGGLES) as f32;
-        if ranked
+        ranked.sort_by(|a, b| {
+            b.2.partial_cmp(&a.2)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(b.0))
+        });
+
+        let top_max = ranked.first()?.2.max(MIN_SCORE);
+        ranked
             .iter()
             .take(MAX_HIGHLIGHTED)
-            .any(|(k, _)| k.as_str() == key)
-        {
-            let ratio = (count as f32 / top_max).clamp(0.0, 1.0);
-            let intensity = 0.35 + 0.65 * ratio;
-            Some((count, intensity))
-        } else {
-            None
-        }
+            .find(|(k, _, _)| k.as_str() == key)
+            .map(|&(_, cnt, sc)| {
+                let ratio = (sc / top_max).clamp(0.0, 1.0);
+                let intensity = 0.35 + 0.65 * ratio;
+                (cnt, intensity)
+            })
     }
 
     pub fn detect_matching_preset(&self) -> SmartMode {
@@ -714,36 +769,45 @@ top_vignette_max_avg_lum = 14.0
     #[test]
     fn test_manual_toggle_tracking_and_top4_highlight() {
         let mut cfg = Config::default();
-        // Preset switches never touch manual_toggles
+        let t0 = 1_750_000_000u64;
+        // Preset switches never touch manual_toggle_history
         cfg.apply_preset(SmartMode::CinemaMode);
         cfg.apply_preset(SmartMode::EcoMonitor);
-        assert!(cfg.manual_toggles.is_empty());
+        assert!(!cfg.has_manual_toggles());
 
         for _ in 0..2 {
-            cfg.record_manual_toggle("bring_to_front");
+            cfg.record_manual_toggle_at("bring_to_front", t0);
         }
-        assert!(cfg.manual_toggle_highlight("bring_to_front").is_none());
+        assert!(cfg.manual_toggle_highlight_at("bring_to_front", t0).is_none());
 
-        cfg.record_manual_toggle("bring_to_front");
-        assert!(cfg.manual_toggle_highlight("bring_to_front").is_some());
+        cfg.record_manual_toggle_at("bring_to_front", t0);
+        assert!(cfg.manual_toggle_highlight_at("bring_to_front", t0).is_some());
 
-        // Add 5 keys >= 3; only top 4 should highlight
+        // After 7 days of inactivity, 3 old clicks decay to score 1.5 (< 2.2) -> automatically forgotten!
+        let t_7days = t0 + 7 * 86_400;
+        assert!(cfg
+            .manual_toggle_highlight_at("bring_to_front", t_7days)
+            .is_none());
+
+        // Add 5 keys >= 3 at t0; only top 4 should highlight
         for _ in 0..8 {
-            cfg.record_manual_toggle("pause_media_on_wake");
+            cfg.record_manual_toggle_at("pause_media_on_wake", t0);
         }
         for _ in 0..6 {
-            cfg.record_manual_toggle("typing_guard");
+            cfg.record_manual_toggle_at("typing_guard", t0);
         }
         for _ in 0..5 {
-            cfg.record_manual_toggle("play_sound");
+            cfg.record_manual_toggle_at("play_sound", t0);
         }
         for _ in 0..4 {
-            cfg.record_manual_toggle("toast_overlay");
+            cfg.record_manual_toggle_at("toast_overlay", t0);
         }
-        assert!(cfg.manual_toggle_highlight("pause_media_on_wake").is_some());
-        assert!(cfg.manual_toggle_highlight("typing_guard").is_some());
-        assert!(cfg.manual_toggle_highlight("play_sound").is_some());
-        assert!(cfg.manual_toggle_highlight("toast_overlay").is_some());
-        assert!(cfg.manual_toggle_highlight("bring_to_front").is_none());
+        assert!(cfg
+            .manual_toggle_highlight_at("pause_media_on_wake", t0)
+            .is_some());
+        assert!(cfg.manual_toggle_highlight_at("typing_guard", t0).is_some());
+        assert!(cfg.manual_toggle_highlight_at("play_sound", t0).is_some());
+        assert!(cfg.manual_toggle_highlight_at("toast_overlay", t0).is_some());
+        assert!(cfg.manual_toggle_highlight_at("bring_to_front", t0).is_none());
     }
 }
