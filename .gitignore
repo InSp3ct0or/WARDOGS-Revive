@@ -1,0 +1,10 @@
+/target/
+/.cargo/
+*.zip
+*.log
+*.pdb
+config.toml
+HANDOFF_FOR_GEMINI.md
+chat-history.md
+WARDOGS-Revive.exe
+wardogs-revive-watcher.exe
