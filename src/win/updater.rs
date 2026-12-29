@@ -14,9 +14,50 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const REPO_URL: &str = "https://github.com/InSp3ct0or/WARDOGS-Revive";
 pub const REPO_RELEASES_URL: &str = "https://github.com/InSp3ct0or/WARDOGS-Revive/releases/latest";
 pub const DIRECT_EXE_URL: &str =
     "https://github.com/InSp3ct0or/WARDOGS-Revive/releases/latest/download/WARDOGS-Revive.exe";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedbackKind {
+    Idea,
+    Feedback,
+    Bug,
+}
+
+pub fn url_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for b in input.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            b' ' => out.push('+'),
+            other => {
+                use std::fmt::Write;
+                let _ = write!(&mut out, "%{other:02X}");
+            }
+        }
+    }
+    out
+}
+
+pub fn build_feedback_url(kind: FeedbackKind, title: &str, body: &str) -> String {
+    let t = url_encode(title.trim());
+    let b = url_encode(body.trim());
+    match kind {
+        FeedbackKind::Idea => format!(
+            "{REPO_URL}/discussions/new?category=ideas&title={t}&body={b}"
+        ),
+        FeedbackKind::Feedback => format!(
+            "{REPO_URL}/discussions/new?category=general&title={t}&body={b}"
+        ),
+        FeedbackKind::Bug => format!(
+            "{REPO_URL}/issues/new?labels=bug&title={t}&body={b}"
+        ),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateInfo {
@@ -357,5 +398,16 @@ mod tests {
         assert_eq!(lines[0], "Saved custom preset support");
         assert_eq!(lines[1], "Subtle highlight for frequently toggled options");
         assert_eq!(lines[2], "In-app GitHub update notifier");
+    }
+
+    #[test]
+    fn test_feedback_url_encoding() {
+        let u_idea = build_feedback_url(FeedbackKind::Idea, "Новая идея", "Добавить звук!");
+        assert!(u_idea.starts_with("https://github.com/InSp3ct0or/WARDOGS-Revive/discussions/new?category=ideas&title="));
+        assert!(u_idea.contains("body="));
+
+        let u_bug = build_feedback_url(FeedbackKind::Bug, "Crash test", "Line 1\nLine 2");
+        assert!(u_bug.starts_with("https://github.com/InSp3ct0or/WARDOGS-Revive/issues/new?labels=bug&title=Crash+test"));
+        assert!(u_bug.contains("%0A"));
     }
 }

@@ -95,6 +95,7 @@ fn main() {
     let mut test_updater = false;
     let mut demo_update = false;
     let mut demo_settings = false;
+    let mut demo_feedback = false;
     let mut force_minimized = false;
 
     while let Some(arg) = args.next() {
@@ -108,6 +109,7 @@ fn main() {
             "--test-updater" => test_updater = true,
             "--demo-update" => demo_update = true,
             "--demo-settings" => demo_settings = true,
+            "--demo-feedback" => demo_feedback = true,
             "--minimized" => force_minimized = true,
             "--config" => {
                 if let Some(p) = args.next() {
@@ -167,7 +169,7 @@ fn main() {
         return;
     }
 
-    let cfg = match config::Config::load_or_create(&config_path) {
+    let mut cfg = match config::Config::load_or_create(&config_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[ERROR] {e}");
@@ -189,6 +191,12 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+
+    // Advance session launch counter (drives fast 2-3 launch decay for manual toggle habits)
+    if !demo_update && !demo_settings && !demo_feedback {
+        cfg.on_app_launch();
+        let _ = cfg.save(&config_path);
     }
 
     // Default: GUI + System Tray + background watcher thread.
@@ -227,11 +235,18 @@ fn main() {
         .spawn(move || win::runner::run_watch_background(watcher_shared, watcher_tray))
         .expect("failed to spawn watcher thread");
 
+    let initial_tab = if demo_feedback {
+        win::gui::ActiveTab::Feedback
+    } else if demo_settings {
+        win::gui::ActiveTab::Settings
+    } else {
+        win::gui::ActiveTab::Overview
+    };
     let gui_res = win::gui::run_gui(
         Arc::clone(&shared),
         tray.clone(),
         start_minimized,
-        demo_settings,
+        initial_tab,
     );
 
     shared

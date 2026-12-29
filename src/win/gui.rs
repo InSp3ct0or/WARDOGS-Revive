@@ -5,7 +5,7 @@ use crate::win::state::{SharedState, WatcherStatus, APP_WINDOW_TITLE};
 use crate::win::system;
 use crate::win::toast::{self, ToastKind};
 use crate::win::tray::TrayHandle;
-use crate::win::updater::{self, UpdateCheckState};
+use crate::win::updater::{self, FeedbackKind, UpdateCheckState};
 use crate::win::window;
 use eframe::egui::{
     self, Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontData, FontDefinitions,
@@ -37,10 +37,11 @@ const TEXT_MUTED: Color32 = Color32::from_rgb(154, 160, 170);
 const TEXT_DIM: Color32 = Color32::from_rgb(104, 110, 120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ActiveTab {
+pub enum ActiveTab {
     Overview,
     Settings,
     Logs,
+    Feedback,
 }
 
 fn display_font() -> FontFamily {
@@ -144,6 +145,11 @@ pub struct WatcherApp {
     active_tab: ActiveTab,
     saved_until: Option<Instant>,
     logo_tex: Option<TextureHandle>,
+    fb_kind: FeedbackKind,
+    fb_title: String,
+    fb_body: String,
+    fb_attach_diag: bool,
+    fb_sent_until: Option<Instant>,
 }
 
 impl WatcherApp {
@@ -152,7 +158,7 @@ impl WatcherApp {
         shared: Arc<SharedState>,
         tray: TrayHandle,
         start_minimized: bool,
-        start_in_settings: bool,
+        initial_tab: ActiveTab,
     ) -> Self {
         install_cyrillic_fonts(&cc.egui_ctx);
         apply_wardogs_theme(&cc.egui_ctx);
@@ -185,13 +191,14 @@ impl WatcherApp {
             start_minimized,
             hwnd_captured: false,
             did_initial_hide: false,
-            active_tab: if start_in_settings {
-                ActiveTab::Settings
-            } else {
-                ActiveTab::Overview
-            },
+            active_tab: initial_tab,
             saved_until: None,
             logo_tex,
+            fb_kind: FeedbackKind::Idea,
+            fb_title: String::new(),
+            fb_body: String::new(),
+            fb_attach_diag: true,
+            fb_sent_until: None,
         }
     }
 
@@ -425,7 +432,7 @@ fn draw_wardogs_switch(painter: &egui::Painter, rect: Rect, on: bool, hovered: b
     }
 }
 
-fn subtle_freq_bg(base: Color32, freq: Option<(u32, f32)>) -> Color32 {
+fn subtle_freq_bg(base: Color32, freq: Option<(u8, f32)>) -> Color32 {
     if let Some((_, intensity)) = freq {
         let dg = (3.0 + 3.0 * intensity).round() as u8;
         let db = (7.0 + 5.0 * intensity).round() as u8;
@@ -439,27 +446,12 @@ fn subtle_freq_bg(base: Color32, freq: Option<(u32, f32)>) -> Color32 {
     }
 }
 
-/// Draws a crisp, subtle cool-cyan tactical diamond + `×N` badge (completely distinct from gold ON/OFF switches).
-fn draw_freq_badge(painter: &egui::Painter, right_x: f32, cy: f32, count: u32, intensity: f32) {
-    let alpha = (135.0 + 95.0 * intensity).round() as u8;
+/// Draws a crisp, minimal cool-cyan tactical diamond `◆` (no noisy digits, zero confusion with gold ON/OFF switches).
+fn draw_freq_badge(painter: &egui::Painter, right_x: f32, cy: f32, intensity: f32) {
+    let alpha = (135.0 + 100.0 * intensity).round() as u8;
     let col = Color32::from_rgba_unmultiplied(FREQ_CYAN.r(), FREQ_CYAN.g(), FREQ_CYAN.b(), alpha);
-
-    let txt = format!("×{count}");
-    let font = FontId::new(10.8, FontFamily::Monospace);
-    let galley = painter.layout_no_wrap(txt.clone(), font.clone(), col);
-    let text_w = galley.size().x;
-
-    painter.text(
-        Pos2::new(right_x, cy),
-        Align2::RIGHT_CENTER,
-        txt,
-        font,
-        col,
-    );
-
-    // Small 4-point tactical diamond just to the left of `×N`
-    let dc = Pos2::new(right_x - text_w - 7.5, cy);
-    let r = 3.2_f32;
+    let dc = Pos2::new(right_x - 5.0, cy);
+    let r = 3.6_f32;
     painter.add(egui::Shape::convex_polygon(
         vec![
             Pos2::new(dc.x, dc.y - r),
@@ -480,7 +472,7 @@ fn wardogs_toggle_row(
     state_on: &str,
     state_off: &str,
     compact: bool,
-    freq: Option<(u32, f32)>,
+    freq: Option<(u8, f32)>,
     freq_prefix: &str,
 ) -> bool {
     let w = ui.available_width();
@@ -556,9 +548,9 @@ fn wardogs_toggle_row(
     };
 
     // Label (clipped safely so narrow window never overflows)
-    let badge_reserve = if let Some((cnt, intensity)) = freq {
-        draw_freq_badge(ui.painter(), label_max_x - 2.0, rect.center().y, cnt, intensity);
-        42.0
+    let badge_reserve = if let Some((_, intensity)) = freq {
+        draw_freq_badge(ui.painter(), label_max_x - 4.0, rect.center().y, intensity);
+        18.0
     } else {
         0.0
     };
@@ -578,8 +570,8 @@ fn wardogs_toggle_row(
         },
     );
 
-    let hover_txt = if let Some((count, _)) = freq {
-        format!("{hint}\n\n{freq_prefix} {count}×")
+    let hover_txt = if let Some((share_pct, _)) = freq {
+        format!("{hint}\n\n◆ {freq_prefix} {share_pct}%")
     } else {
         hint.to_string()
     };
@@ -601,7 +593,7 @@ fn wardogs_selector_row(
     options: &[&str],
     selected_idx: usize,
     compact: bool,
-    freq: Option<(u32, f32)>,
+    freq: Option<(u8, f32)>,
     freq_prefix: &str,
 ) -> Option<usize> {
     let w = ui.available_width();
@@ -632,8 +624,8 @@ fn wardogs_selector_row(
             FontId::new(12.2, FontFamily::Proportional),
             TEXT_MUTED,
         );
-        if let Some((cnt, intensity)) = freq {
-            draw_freq_badge(ui.painter(), rect.right() - 12.0, rect.top() + 14.0, cnt, intensity);
+        if let Some((_, intensity)) = freq {
+            draw_freq_badge(ui.painter(), rect.right() - 10.0, rect.top() + 14.0, intensity);
         }
         (rect.left() + 10.0, rect.right() - 10.0, rect.top() + 38.0)
     } else {
@@ -645,10 +637,10 @@ fn wardogs_selector_row(
             ],
             Stroke::new(1.0_f32, BORDER_SUBTLE),
         );
-        if let Some((cnt, intensity)) = freq {
-            draw_freq_badge(ui.painter(), div_x - 10.0, rect.center().y, cnt, intensity);
+        if let Some((_, intensity)) = freq {
+            draw_freq_badge(ui.painter(), div_x - 8.0, rect.center().y, intensity);
         }
-        let clip_w = if freq.is_some() { div_x - 52.0 } else { div_x - 10.0 };
+        let clip_w = if freq.is_some() { div_x - 28.0 } else { div_x - 10.0 };
         let clip = Rect::from_min_max(
             Pos2::new(rect.left() + 12.0, rect.top()),
             Pos2::new(clip_w.max(rect.left() + 40.0), rect.bottom()),
@@ -735,8 +727,8 @@ fn wardogs_selector_row(
         }
     }
 
-    let hover_txt = if let Some((count, _)) = freq {
-        format!("{hint}\n\n{freq_prefix} {count}×")
+    let hover_txt = if let Some((share_pct, _)) = freq {
+        format!("{hint}\n\n◆ {freq_prefix} {share_pct}%")
     } else {
         hint.to_string()
     };
@@ -1098,7 +1090,7 @@ impl eframe::App for WatcherApp {
             )
             .show(ctx, |ui| {
                 let avail_w = ui.available_width();
-                let stacked_topbar = avail_w < 540.0;
+                let stacked_topbar = avail_w < 610.0;
                 let pause_lbl = if paused { s.btn_resume } else { s.btn_pause };
 
                 if stacked_topbar {
@@ -1118,7 +1110,7 @@ impl eframe::App for WatcherApp {
                         });
                     });
                     ui.add_space(2.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if wardogs_tab_button(
                             ui,
                             s.tab_overview,
@@ -1136,6 +1128,13 @@ impl eframe::App for WatcherApp {
                         if wardogs_tab_button(ui, s.tab_logs, self.active_tab == ActiveTab::Logs) {
                             self.active_tab = ActiveTab::Logs;
                         }
+                        if wardogs_tab_button(
+                            ui,
+                            s.tab_feedback,
+                            self.active_tab == ActiveTab::Feedback,
+                        ) {
+                            self.active_tab = ActiveTab::Feedback;
+                        }
                     });
                 } else {
                     ui.horizontal(|ui| {
@@ -1144,7 +1143,7 @@ impl eframe::App for WatcherApp {
                         }
                         ui.add_space(2.0);
                         ui.label(display_text("WARDOGS", 14.5, TEXT_PRIMARY));
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
 
                         if wardogs_tab_button(
                             ui,
@@ -1162,6 +1161,13 @@ impl eframe::App for WatcherApp {
                         }
                         if wardogs_tab_button(ui, s.tab_logs, self.active_tab == ActiveTab::Logs) {
                             self.active_tab = ActiveTab::Logs;
+                        }
+                        if wardogs_tab_button(
+                            ui,
+                            s.tab_feedback,
+                            self.active_tab == ActiveTab::Feedback,
+                        ) {
+                            self.active_tab = ActiveTab::Feedback;
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1172,7 +1178,7 @@ impl eframe::App for WatcherApp {
                                 self.shared.toggle_pause();
                                 self.tray.refresh_status();
                             }
-                            if avail_w >= 650.0 {
+                            if avail_w >= 720.0 {
                                 egui::Frame::new()
                                     .fill(Color32::from_rgb(13, 14, 17))
                                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
@@ -2320,6 +2326,224 @@ impl eframe::App for WatcherApp {
                                     });
                                 });
                         }
+
+                        // -------------------------------------------------
+                        // TAB 4: ОТЗЫВ / ИДЕИ (Pre-filled GitHub Discussions / Issues)
+                        // -------------------------------------------------
+                        ActiveTab::Feedback => {
+                            egui::Frame::new()
+                                .fill(PANEL_BG)
+                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                .corner_radius(CornerRadius::same(1))
+                                .inner_margin(egui::Margin::same(14))
+                                .show(ui, |ui| {
+                                    draw_section_header(ui, s.sec_feedback, Some(s.sec_feedback_sub));
+                                    ui.add_space(10.0);
+
+                                    let cats = [
+                                        (FeedbackKind::Idea, s.fb_cat_idea, s.fb_cat_idea_sub),
+                                        (
+                                            FeedbackKind::Feedback,
+                                            s.fb_cat_general,
+                                            s.fb_cat_general_sub,
+                                        ),
+                                        (FeedbackKind::Bug, s.fb_cat_bug, s.fb_cat_bug_sub),
+                                    ];
+
+                                    let draw_cat_card = |ui: &mut egui::Ui,
+                                                         _kind: FeedbackKind,
+                                                         title: &str,
+                                                         sub: &str,
+                                                         selected: bool|
+                                     -> bool {
+                                        let fill = if selected { GOLD_TINT_BG } else { ROW_BG };
+                                        let stroke = if selected {
+                                            Stroke::new(1.2_f32, GOLD)
+                                        } else {
+                                            Stroke::new(1.0_f32, BORDER_SUBTLE)
+                                        };
+                                        let fr = egui::Frame::new()
+                                            .fill(fill)
+                                            .stroke(stroke)
+                                            .corner_radius(CornerRadius::same(1))
+                                            .inner_margin(egui::Margin::symmetric(10, 9))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.label(display_text(
+                                                    title,
+                                                    12.2,
+                                                    if selected {
+                                                        GOLD_BRIGHT
+                                                    } else {
+                                                        TEXT_PRIMARY
+                                                    },
+                                                ));
+                                                ui.add_space(2.0);
+                                                ui.label(
+                                                    RichText::new(sub)
+                                                        .size(11.4)
+                                                        .color(TEXT_MUTED),
+                                                );
+                                            });
+                                        let rect = fr.response.rect;
+                                        if selected {
+                                            let top_bar = Rect::from_min_max(
+                                                rect.left_top(),
+                                                Pos2::new(rect.right(), rect.top() + 2.5),
+                                            );
+                                            ui.painter().rect_filled(top_bar, 0.0, GOLD);
+                                        }
+                                        let click = ui
+                                            .interact(
+                                                rect,
+                                                ui.id().with("fb_cat").with(title),
+                                                Sense::click(),
+                                            )
+                                            .on_hover_cursor(CursorIcon::PointingHand);
+                                        if click.hovered() && !selected {
+                                            ui.painter().rect_stroke(
+                                                rect,
+                                                CornerRadius::same(1),
+                                                Stroke::new(1.0_f32, BORDER_HOVER),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                        }
+                                        click.clicked()
+                                    };
+
+                                    if compact {
+                                        for (kind, title, sub) in cats {
+                                            if draw_cat_card(
+                                                ui,
+                                                kind,
+                                                title,
+                                                sub,
+                                                self.fb_kind == kind,
+                                            ) {
+                                                self.fb_kind = kind;
+                                            }
+                                            ui.add_space(5.0);
+                                        }
+                                    } else {
+                                        ui.columns(3, |cols| {
+                                            for (idx, (kind, title, sub)) in
+                                                cats.iter().enumerate()
+                                            {
+                                                if draw_cat_card(
+                                                    &mut cols[idx],
+                                                    *kind,
+                                                    title,
+                                                    sub,
+                                                    self.fb_kind == *kind,
+                                                ) {
+                                                    self.fb_kind = *kind;
+                                                }
+                                            }
+                                        });
+                                    }
+
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        RichText::new(s.fb_title_label)
+                                            .size(11.8)
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.fb_title)
+                                            .desired_width(f32::INFINITY)
+                                            .hint_text(s.fb_title_hint)
+                                            .margin(egui::Margin::symmetric(10, 7)),
+                                    );
+
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        RichText::new(s.fb_body_label)
+                                            .size(11.8)
+                                            .color(TEXT_MUTED),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::TextEdit::multiline(&mut self.fb_body)
+                                            .desired_width(f32::INFINITY)
+                                            .desired_rows(6)
+                                            .hint_text(s.fb_body_hint)
+                                            .margin(egui::Margin::symmetric(10, 8)),
+                                    );
+
+                                    ui.add_space(10.0);
+                                    wardogs_toggle_row(
+                                        ui,
+                                        s.fb_attach_diag,
+                                        s.fb_attach_diag_hint,
+                                        &mut self.fb_attach_diag,
+                                        s.state_on,
+                                        s.state_off,
+                                        compact,
+                                        None,
+                                        s.freq_toggle_tooltip,
+                                    );
+
+                                    ui.add_space(12.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if wardogs_action_button(ui, s.fb_send_btn, true) {
+                                            let mut body = self.fb_body.trim().to_string();
+                                            if self.fb_attach_diag {
+                                                let res_txt = if fw > 0 {
+                                                    format!("{fw}x{fh}")
+                                                } else {
+                                                    "N/A".to_string()
+                                                };
+                                                let os_txt = if is_win10_border {
+                                                    "Windows 10"
+                                                } else {
+                                                    "Windows 10/11"
+                                                };
+                                                let diag = format!(
+                                                    "\n\n---\n*Environment (auto-attached, no personal data):*\n- App: WARDOGS-Revive v{}\n- Preset: {:?}\n- Language: {:?}\n- OS: {}\n- Frame: {}",
+                                                    updater::CURRENT_VERSION,
+                                                    cfg.smart_mode,
+                                                    cfg.language,
+                                                    os_txt,
+                                                    res_txt
+                                                );
+                                                body.push_str(&diag);
+                                            }
+                                            let url = updater::build_feedback_url(
+                                                self.fb_kind,
+                                                &self.fb_title,
+                                                &body,
+                                            );
+                                            updater::open_url_in_browser(&url);
+                                            self.fb_sent_until =
+                                                Some(Instant::now() + Duration::from_secs(6));
+                                            self.shared.log(
+                                                "Открыта предзаполненная форма обратной связи на GitHub.",
+                                            );
+                                        }
+                                        if wardogs_action_button(ui, s.fb_open_repo, false) {
+                                            updater::open_url_in_browser(&format!(
+                                                "{}/discussions",
+                                                updater::REPO_URL
+                                            ));
+                                        }
+                                        if let Some(until) = self.fb_sent_until {
+                                            if Instant::now() < until {
+                                                ui.label(
+                                                    RichText::new(s.fb_sent_ok)
+                                                        .size(12.2)
+                                                        .color(EMERALD),
+                                                );
+                                            }
+                                        }
+                                    });
+
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        RichText::new(s.fb_note).size(11.6).color(TEXT_DIM),
+                                    );
+                                });
+                        }
                     };
                 });
             });
@@ -2348,7 +2572,7 @@ pub fn run_gui(
     shared: Arc<SharedState>,
     tray: TrayHandle,
     start_minimized: bool,
-    start_in_settings: bool,
+    initial_tab: ActiveTab,
 ) -> Result<(), String> {
     const ICON_64: &[u8] = include_bytes!("../../assets/icon_64x64.rgba");
     let app_icon = Arc::new(egui::IconData {
@@ -2375,7 +2599,7 @@ pub fn run_gui(
                 shared,
                 tray,
                 start_minimized,
-                start_in_settings,
+                initial_tab,
             )))
         }),
     )

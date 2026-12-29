@@ -348,11 +348,20 @@ pub struct Config {
     pub check_updates_on_startup: bool,
     pub dismissed_update_tag: Option<String>,
 
-    // Сохранённый пользовательский пресет и история ручных переключений с авто-забыванием (7-дневный полураспад)
+    // Сохранённый пользовательский пресет и умный счётчик привычек (по запускам, с защитой от мискликов и учётом доли)
+    pub launch_count: u64,
     pub custom_preset: Option<PresetProfile>,
-    pub manual_toggle_history: BTreeMap<String, Vec<u64>>,
+    pub manual_habits: BTreeMap<String, ManualHabit>,
 
     pub thresholds: Thresholds,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ManualHabit {
+    pub score: f32,
+    pub last_launch: u64,
+    pub last_ts_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -416,8 +425,9 @@ impl Default for Config {
             autostart_windows: false,
             check_updates_on_startup: true,
             dismissed_update_tag: None,
+            launch_count: 0,
             custom_preset: None,
-            manual_toggle_history: BTreeMap::new(),
+            manual_habits: BTreeMap::new(),
             thresholds: Thresholds::default(),
         }
     }
@@ -542,92 +552,110 @@ impl Config {
         self.custom_preset.is_some()
     }
 
-    /// Увеличивает историю ТОЛЬКО для ручного переключения конкретной настройки пользователем.
-    /// Переключение пресетов этот счётчик никогда не трогает.
-    /// Записи старше 21 дня автоматически удаляются (эффект «забывания»).
+    /// Вызывается один раз при запуске приложения: увеличивает счётчик запусков
+    /// и автоматически подчищает давно «остывшие» привычки.
+    pub fn on_app_launch(&mut self) {
+        const DECAY_PER_LAUNCH: f32 = 0.65;
+        const PRUNE_BELOW: f32 = 0.15;
+
+        self.launch_count = self.launch_count.saturating_add(1);
+        let cur_launch = self.launch_count;
+        self.manual_habits.retain(|_, h| {
+            let delta = cur_launch.saturating_sub(h.last_launch).min(30) as i32;
+            let decayed = h.score * DECAY_PER_LAUNCH.powi(delta);
+            decayed >= PRUNE_BELOW
+        });
+    }
+
+    /// Увеличивает вес привычки ТОЛЬКО при осознанном ручном переключении опции пользователем.
+    /// Переключение пресетов этот счётчик не трогает.
+    /// Защита от мискликов: повторные клики по той же опции быстрее 15 сек игнорируются.
     pub fn record_manual_toggle(&mut self, key: &str) {
         self.record_manual_toggle_at(key, now_unix_secs());
     }
 
     pub fn record_manual_toggle_at(&mut self, key: &str, now_secs: u64) {
-        const MAX_AGE_SECS: u64 = 21 * 86_400;
-        const MAX_KEEP: usize = 24;
+        const DECAY_PER_LAUNCH: f32 = 0.65;
+        const COOLDOWN_SECS: u64 = 15;
+        const MAX_SCORE: f32 = 10.0;
 
-        let list = self
-            .manual_toggle_history
-            .entry(key.to_string())
-            .or_default();
-        list.retain(|&ts| now_secs.saturating_sub(ts) <= MAX_AGE_SECS);
-        list.push(now_secs);
-        if list.len() > MAX_KEEP {
-            let drop_n = list.len() - MAX_KEEP;
-            list.drain(0..drop_n);
+        let cur_launch = self.launch_count;
+        let entry = self.manual_habits.entry(key.to_string()).or_default();
+
+        // Анти-спам: быстрые клики туда-сюда (< 15 сек) в том же запуске считаются одним действием
+        if entry.score > 0.0
+            && entry.last_launch == cur_launch
+            && now_secs.saturating_sub(entry.last_ts_secs) < COOLDOWN_SECS
+        {
+            return;
         }
+
+        let delta = cur_launch.saturating_sub(entry.last_launch).min(30) as i32;
+        let decayed = if entry.score > 0.0 {
+            entry.score * DECAY_PER_LAUNCH.powi(delta)
+        } else {
+            0.0
+        };
+        entry.score = (decayed + 1.0).min(MAX_SCORE);
+        entry.last_launch = cur_launch;
+        entry.last_ts_secs = now_secs;
     }
 
     pub fn has_manual_toggles(&self) -> bool {
-        !self.manual_toggle_history.is_empty()
+        !self.manual_habits.is_empty()
     }
 
     pub fn clear_manual_toggles(&mut self) {
-        self.manual_toggle_history.clear();
+        self.manual_habits.clear();
     }
 
-    /// Возвращает `(recent_count, intensity 0.35..=1.0)` для топ-4 настроек, которые
-    /// активно переключались вручную в последнее время (полураспад 7 дней, порог score >= 2.2).
-    /// Если настройку перестали трогать, через ~5–10 дней её вес падает ниже порога и подсветка исчезает сама.
-    pub fn manual_toggle_highlight(&self, key: &str) -> Option<(u32, f32)> {
-        self.manual_toggle_highlight_at(key, now_unix_secs())
-    }
+    /// Возвращает `(share_pct, intensity 0.35..=1.0)` для топ-3 настроек, которые:
+    /// 1) имеют затухший вес >= 1.65 (то есть осознанно переключались минимум в 2 запусках или с паузами),
+    /// 2) занимают >= 15% доли от всей ручной активности (отсеивает «натыкал всё подряд»).
+    /// Если настройку перестали трогать, за 2–3 запуска её вес падает ниже порога и подсветка гаснет сама.
+    pub fn manual_toggle_highlight(&self, key: &str) -> Option<(u8, f32)> {
+        const DECAY_PER_LAUNCH: f32 = 0.65;
+        const MIN_SCORE: f32 = 1.65;
+        const MIN_SHARE: f32 = 0.15;
+        const MAX_HIGHLIGHTED: usize = 3;
 
-    pub fn manual_toggle_highlight_at(&self, key: &str, now_secs: u64) -> Option<(u32, f32)> {
-        const HALF_LIFE_DAYS: f32 = 7.0;
-        const MAX_AGE_SECS: u64 = 21 * 86_400;
-        const MIN_SCORE: f32 = 2.2;
-        const MAX_HIGHLIGHTED: usize = 4;
-
-        let score_of = |timestamps: &[u64]| -> (u32, f32) {
-            let mut recent_count = 0u32;
-            let mut score = 0.0_f32;
-            for &ts in timestamps {
-                let age_secs = now_secs.saturating_sub(ts);
-                if age_secs > MAX_AGE_SECS {
-                    continue;
-                }
-                recent_count = recent_count.saturating_add(1);
-                let age_days = age_secs as f32 / 86_400.0;
-                score += 0.5_f32.powf(age_days / HALF_LIFE_DAYS);
-            }
-            (recent_count, score)
-        };
-
-        let mut ranked: Vec<(&String, u32, f32)> = self
-            .manual_toggle_history
+        let cur_launch = self.launch_count;
+        let mut all_scores: Vec<(&String, f32)> = self
+            .manual_habits
             .iter()
-            .filter_map(|(k, v)| {
-                let (cnt, sc) = score_of(v);
-                if sc >= MIN_SCORE {
-                    Some((k, cnt, sc))
+            .filter_map(|(k, h)| {
+                let delta = cur_launch.saturating_sub(h.last_launch).min(30) as i32;
+                let sc = h.score * DECAY_PER_LAUNCH.powi(delta);
+                if sc >= 0.05 {
+                    Some((k, sc))
                 } else {
                     None
                 }
             })
             .collect();
-        ranked.sort_by(|a, b| {
-            b.2.partial_cmp(&a.2)
+
+        let total_score: f32 = all_scores.iter().map(|(_, sc)| *sc).sum();
+        if total_score <= 0.0 {
+            return None;
+        }
+
+        all_scores.retain(|(_, sc)| *sc >= MIN_SCORE && (*sc / total_score) >= MIN_SHARE);
+        all_scores.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| a.0.cmp(b.0))
         });
 
-        let top_max = ranked.first()?.2.max(MIN_SCORE);
-        ranked
+        let top_max = all_scores.first()?.1.max(MIN_SCORE);
+        all_scores
             .iter()
             .take(MAX_HIGHLIGHTED)
-            .find(|(k, _, _)| k.as_str() == key)
-            .map(|&(_, cnt, sc)| {
+            .find(|(k, _)| k.as_str() == key)
+            .map(|&(_, sc)| {
+                let share_pct = ((sc / total_score) * 100.0).round().clamp(1.0, 100.0) as u8;
                 let ratio = (sc / top_max).clamp(0.0, 1.0);
                 let intensity = 0.35 + 0.65 * ratio;
-                (cnt, intensity)
+                (share_pct, intensity)
             })
     }
 
@@ -767,47 +795,59 @@ top_vignette_max_avg_lum = 14.0
     }
 
     #[test]
-    fn test_manual_toggle_tracking_and_top4_highlight() {
+    fn test_manual_habit_debounce_decay_and_share() {
         let mut cfg = Config::default();
+        cfg.on_app_launch(); // launch #1
         let t0 = 1_750_000_000u64;
-        // Preset switches never touch manual_toggle_history
+
+        // Preset switches never touch manual_habits
         cfg.apply_preset(SmartMode::CinemaMode);
         cfg.apply_preset(SmartMode::EcoMonitor);
         assert!(!cfg.has_manual_toggles());
 
-        for _ in 0..2 {
-            cfg.record_manual_toggle_at("bring_to_front", t0);
+        // Rapid misclicks (5 clicks within 4 seconds) count as 1 action -> NOT highlighted
+        for i in 0..5 {
+            cfg.record_manual_toggle_at("bring_to_front", t0 + i);
         }
-        assert!(cfg.manual_toggle_highlight_at("bring_to_front", t0).is_none());
+        assert!(cfg.manual_toggle_highlight("bring_to_front").is_none());
 
-        cfg.record_manual_toggle_at("bring_to_front", t0);
-        assert!(cfg.manual_toggle_highlight_at("bring_to_front", t0).is_some());
+        // Conscious use again on launch #2 -> score = 1.0*0.65 + 1.0 = 1.65 -> highlighted!
+        cfg.on_app_launch(); // launch #2
+        cfg.record_manual_toggle_at("bring_to_front", t0 + 100);
+        assert!(cfg.manual_toggle_highlight("bring_to_front").is_some());
 
-        // After 7 days of inactivity, 3 old clicks decay to score 1.5 (< 2.2) -> automatically forgotten!
-        let t_7days = t0 + 7 * 86_400;
-        assert!(cfg
-            .manual_toggle_highlight_at("bring_to_front", t_7days)
-            .is_none());
+        // Stop using it: after just 1-2 more launches, score decays below 1.65 -> forgotten!
+        cfg.on_app_launch(); // launch #3 (1.65 * 0.65 = 1.07 < 1.65)
+        assert!(cfg.manual_toggle_highlight("bring_to_front").is_none());
 
-        // Add 5 keys >= 3 at t0; only top 4 should highlight
-        for _ in 0..8 {
-            cfg.record_manual_toggle_at("pause_media_on_wake", t0);
+        // Clicking 10 different options equally -> each share is 10% (< 15%) -> none spammed
+        let mut spread = Config::default();
+        spread.on_app_launch();
+        for idx in 0..10 {
+            let key = format!("opt_{idx}");
+            spread.record_manual_toggle_at(&key, t0);
+            spread.record_manual_toggle_at(&key, t0 + 30);
         }
-        for _ in 0..6 {
-            cfg.record_manual_toggle_at("typing_guard", t0);
+        assert!(spread.manual_toggle_highlight("opt_0").is_none());
+
+        // Clear top-3 cap check
+        let mut top = Config::default();
+        top.on_app_launch();
+        for i in 0..5 {
+            top.record_manual_toggle_at("pause_media_on_wake", t0 + i * 30);
         }
-        for _ in 0..5 {
-            cfg.record_manual_toggle_at("play_sound", t0);
+        for i in 0..4 {
+            top.record_manual_toggle_at("typing_guard", t0 + i * 30);
         }
-        for _ in 0..4 {
-            cfg.record_manual_toggle_at("toast_overlay", t0);
+        for i in 0..3 {
+            top.record_manual_toggle_at("play_sound", t0 + i * 30);
         }
-        assert!(cfg
-            .manual_toggle_highlight_at("pause_media_on_wake", t0)
-            .is_some());
-        assert!(cfg.manual_toggle_highlight_at("typing_guard", t0).is_some());
-        assert!(cfg.manual_toggle_highlight_at("play_sound", t0).is_some());
-        assert!(cfg.manual_toggle_highlight_at("toast_overlay", t0).is_some());
-        assert!(cfg.manual_toggle_highlight_at("bring_to_front", t0).is_none());
+        for i in 0..2 {
+            top.record_manual_toggle_at("toast_overlay", t0 + i * 30);
+        }
+        assert!(top.manual_toggle_highlight("pause_media_on_wake").is_some());
+        assert!(top.manual_toggle_highlight("typing_guard").is_some());
+        assert!(top.manual_toggle_highlight("play_sound").is_some());
+        assert!(top.manual_toggle_highlight("toast_overlay").is_none());
     }
 }
