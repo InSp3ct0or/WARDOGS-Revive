@@ -15,7 +15,7 @@ When you're downed and `Alt+Tab` out to YouTube, Discord, or Telegram, **WARDOGS
 While WARDOGS is in focus, screen capture stops completely (**`0%` CPU/GPU load**).
 
 <p align="center">
-  <img src="docs/preview_overview.png" alt="WARDOGS-Revive UI" width="660" />
+  <img src="docs/preview_overview_en.png" alt="WARDOGS-Revive UI" width="660" />
 </p>
 
 > 💡 *Origin story:* Built with AI because the author got tired of waiting 15 minutes for teammates to revive him.
