@@ -15,6 +15,15 @@ When you're downed and `Alt+Tab` out to YouTube, Discord, or Telegram, **WARDOGS
 While WARDOGS is in focus, screen capture stops completely (**`0%` CPU/GPU load**).
 
 <p align="center">
+  <a href="https://github.com/InSp3ct0or/WARDOGS-Revive/releases/latest/download/WARDOGS-Revive.exe">
+    <img src="https://img.shields.io/badge/⬇%20DOWNLOAD%20WARDOGS--Revive.exe-Ready%20to%20Run%20(Windows%20x64)-E5A91A?style=for-the-badge" alt="Download WARDOGS-Revive.exe" />
+  </a>
+</p>
+
+> [!IMPORTANT]
+> **Just want to use the app?** Click the yellow **Download `WARDOGS-Revive.exe`** button above (or open [**Releases**](https://github.com/InSp3ct0or/WARDOGS-Revive/releases/latest)) — do **not** click the green `Code → Download ZIP` button (that only downloads raw source code).
+
+<p align="center">
   <img src="docs/preview_overview_en.png" alt="WARDOGS-Revive UI" width="660" />
 </p>
 
@@ -24,7 +33,7 @@ While WARDOGS is in focus, screen capture stops completely (**`0%` CPU/GPU load*
 
 ## Quick Start (3 Steps)
 
-1. **Download `WARDOGS-Revive.exe`** from the **Releases** page (portable single ~4.5 MB executable, no installer needed). Place it in any regular writable folder (e.g. `Documents\WARDOGS-Revive` — avoid `C:\Program Files` if you want `config.toml` saved next to the `.exe`).
+1. **[Download `WARDOGS-Revive.exe` (direct link)](https://github.com/InSp3ct0or/WARDOGS-Revive/releases/latest/download/WARDOGS-Revive.exe)** *(portable single ~4.5 MB executable, no installer needed)*. Place it in any regular writable folder (e.g. `Documents\WARDOGS-Revive` — avoid `C:\Program Files` if you want `config.toml` saved next to the `.exe`).
 2. In WARDOGS graphics settings, use **`Borderless Fullscreen`**.
 3. Run `WARDOGS-Revive.exe` (you can switch the UI language to **English / Deutsch / Українська / Русский** in **Settings**) and switch out of the game with **`Alt+Tab`** *(do not minimize with `Win+D`, or Windows DWM stops updating the window frames)*.
 

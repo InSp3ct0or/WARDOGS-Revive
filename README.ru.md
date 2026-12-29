@@ -13,6 +13,15 @@
 Пока ты играешь в WARDOGS — захват полностью остановлен (**`0%` нагрузки на CPU/GPU**).
 
 <p align="center">
+  <a href="https://github.com/InSp3ct0or/WARDOGS-Revive/releases/latest/download/WARDOGS-Revive.exe">
+    <img src="https://img.shields.io/badge/⬇%20СКАЧАТЬ%20WARDOGS--Revive.exe-Готовая%20программа%20(Windows%20x64)-E5A91A?style=for-the-badge" alt="Скачать WARDOGS-Revive.exe" />
+  </a>
+</p>
+
+> [!IMPORTANT]
+> **Нужна готовая программа?** Жми жёлтую кнопку **«СКАЧАТЬ `WARDOGS-Revive.exe`»** выше (или зайди в раздел [**Releases**](https://github.com/InSp3ct0or/WARDOGS-Revive/releases/latest)) — **не** нажимай зелёную кнопку `Code → Download ZIP` (там только исходный код для разработчиков).
+
+<p align="center">
   <img src="docs/preview_overview.png" alt="WARDOGS-Revive интерфейс" width="660" />
 </p>
 
@@ -22,7 +31,7 @@
 
 ## Быстрый старт (3 шага)
 
-1. **Скачай `WARDOGS-Revive.exe`** из раздела **Releases** (установка не нужна — всё в одном файле ~4.5 МБ). Положи `.exe` в любую обычную папку (например, `Documents\WARDOGS-Revive` — **не** в `C:\Program Files`, если хочешь хранить `config.toml` рядом).
+1. **[Скачай `WARDOGS-Revive.exe` (прямая ссылка)](https://github.com/InSp3ct0or/WARDOGS-Revive/releases/latest/download/WARDOGS-Revive.exe)** *(установка не нужна — всё в одном файле ~4.5 МБ)*. Положи `.exe` в любую обычную папку (например, `Documents\WARDOGS-Revive` — **не** в `C:\Program Files`, если хочешь хранить `config.toml` рядом).
 2. В настройках графики WARDOGS поставь **`ОКОННЫЙ ПОЛНОЭКРАННЫЙ` (Borderless Fullscreen)**.
 3. Запусти `WARDOGS-Revive.exe` и сворачивайся из игры через **`Alt+Tab`** *(не через `Win+D` и не кнопкой «Свернуть» — иначе Windows перестаёт обновлять кадры окна)*.
 

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-pub const APP_WINDOW_TITLE: &str = "WARDOGS Автовозврат";
+pub const APP_WINDOW_TITLE: &str = "WARDOGS-Revive";
 const MAX_LOG_LINES: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
