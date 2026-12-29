@@ -1,6 +1,6 @@
 # WARDOGS-Revive
 
-> 🌐 **English** | [🇷🇺 Русская документация](README.ru.md)
+> 🌐 **English** | [Русскоязычная документация](README.ru.md)
 
 [![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-E5A91A?style=flat-square)](#)
 [![Built with: Rust](https://img.shields.io/badge/Built%20with-Rust-22C55E?style=flat-square)](#)
@@ -39,7 +39,7 @@ While WARDOGS is in focus, screen capture stops completely (**`0%` CPU/GPU load*
 - **Aspect ratio:** `16:9` (`1080p` / `1440p` / `4K`), default HUD scale. *(Ultrawide `21:9` may require ROI threshold tuning.)*
 - **Display mode:** `Borderless Fullscreen`.
 - **Game HUD language:** **Any** — detection relies on colors, geometry, `[B]` badge, `000 ♥`, top vignette, 3 faction icons, and green revive glow (no text OCR).
-- **App UI languages:** 🇬🇧 English, 🇩🇪 Deutsch, 🇺🇦 Українська, 🇷🇺 Русский (instant switch in **Settings**).
+- **App UI languages:** English, Deutsch, Українська, Русский (instant switch in **Settings**).
 
 ---
 
