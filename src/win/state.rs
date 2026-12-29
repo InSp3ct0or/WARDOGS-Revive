@@ -17,9 +17,11 @@ pub enum WatcherStatus {
     WaitingForGame,
     GameInFocus,
     GameMinimized,
+    BlackFrames,
     WatchingBackground,
     ArmedDowned,
     Revived,
+    FactionReady,
     Error(String),
 }
 
@@ -30,12 +32,14 @@ impl WatcherStatus {
             Self::WaitingForGame => "Жду запуска игры",
             Self::GameInFocus => "Ты в игре (0% нагрузки)",
             Self::GameMinimized => "Окно свёрнуто (нужен Alt+Tab)",
+            Self::BlackFrames => "Чёрные кадры (нужен Borderless)",
             Self::WatchingBackground => "Слежу за ресом в фоне",
             Self::ArmedDowned => "Ты в ноке — жду подъёма!",
             Self::Revived => "Тебя поднимают!",
+            Self::FactionReady => "Матч загружен — выбор фракции!",
             Self::Error(_) => "Ошибка захвата экрана",
         };
-        format!("WARDOGS Автовозврат — {state}")
+        format!("WARDOGS-Revive — {state}")
     }
 }
 
@@ -56,6 +60,7 @@ pub struct AppState {
     pub last_metrics: Option<HudMetrics>,
     pub wgc_caps_summary: String,
     pub is_win10_border_limitation: bool,
+    pub focus_blocked_hint: bool,
     pub session_revives: u32,
     pub last_game_hwnd: isize,
     pub update_state: UpdateCheckState,
@@ -103,6 +108,7 @@ impl SharedState {
                 last_metrics: None,
                 wgc_caps_summary: String::new(),
                 is_win10_border_limitation: false,
+                focus_blocked_hint: false,
                 session_revives: 0,
                 last_game_hwnd: 0,
                 update_state: UpdateCheckState::Idle,

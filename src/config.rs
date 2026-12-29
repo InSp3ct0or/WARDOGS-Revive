@@ -210,6 +210,7 @@ impl SoundProfile {
 
 /// Набор игровых параметров, полностью определяющих пресет (без системных настроек вроде громкости и автозапуска).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PresetProfile {
     pub revive_trigger: ReviveTrigger,
     pub poll_interval_ms: u64,
@@ -220,10 +221,17 @@ pub struct PresetProfile {
     pub toast_overlay: bool,
     pub respect_fullscreen_other: bool,
     pub notify_on_bleedout: bool,
+    pub notify_on_faction_select: bool,
     pub pause_media_on_wake: bool,
     pub typing_guard: bool,
     pub afk_repeat_alert: bool,
     pub sound_profile: SoundProfile,
+}
+
+impl Default for PresetProfile {
+    fn default() -> Self {
+        SmartMode::SmartAuto.profile().unwrap()
+    }
 }
 
 impl SmartMode {
@@ -239,6 +247,7 @@ impl SmartMode {
                 toast_overlay: true,
                 respect_fullscreen_other: false,
                 notify_on_bleedout: false,
+                notify_on_faction_select: true,
                 pause_media_on_wake: false,
                 typing_guard: true,
                 afk_repeat_alert: false,
@@ -254,6 +263,7 @@ impl SmartMode {
                 toast_overlay: true,
                 respect_fullscreen_other: true,
                 notify_on_bleedout: false,
+                notify_on_faction_select: false,
                 pause_media_on_wake: false,
                 typing_guard: false,
                 afk_repeat_alert: false,
@@ -269,6 +279,7 @@ impl SmartMode {
                 toast_overlay: true,
                 respect_fullscreen_other: false,
                 notify_on_bleedout: false,
+                notify_on_faction_select: false,
                 pause_media_on_wake: false,
                 typing_guard: true,
                 afk_repeat_alert: false,
@@ -284,6 +295,7 @@ impl SmartMode {
                 toast_overlay: true,
                 respect_fullscreen_other: true,
                 notify_on_bleedout: true,
+                notify_on_faction_select: true,
                 pause_media_on_wake: true,
                 typing_guard: true,
                 afk_repeat_alert: true,
@@ -299,6 +311,7 @@ impl SmartMode {
                 toast_overlay: true,
                 respect_fullscreen_other: false,
                 notify_on_bleedout: false,
+                notify_on_faction_select: false,
                 pause_media_on_wake: false,
                 typing_guard: false,
                 afk_repeat_alert: false,
@@ -329,6 +342,7 @@ pub struct Config {
     pub toast_overlay: bool,
     pub respect_fullscreen_other: bool,
     pub notify_on_bleedout: bool,
+    pub notify_on_faction_select: bool,
     pub pause_media_on_wake: bool,
     pub typing_guard: bool,
     pub afk_repeat_alert: bool,
@@ -391,6 +405,8 @@ pub struct Thresholds {
     pub bottom_glow_min_g_minus_r: f32,
     /// Minimum average `(G - B)` in the bottom glow strip under the revive circle.
     pub bottom_glow_min_g_minus_b: f32,
+    /// Minimum faction-colored pixel ratio in each of the 3 center faction cards (Blue / Red / Green).
+    pub faction_icon_min_ratio: f32,
 }
 
 impl Default for Config {
@@ -411,6 +427,7 @@ impl Default for Config {
             toast_overlay: p.toast_overlay,
             respect_fullscreen_other: p.respect_fullscreen_other,
             notify_on_bleedout: p.notify_on_bleedout,
+            notify_on_faction_select: p.notify_on_faction_select,
             pause_media_on_wake: p.pause_media_on_wake,
             typing_guard: p.typing_guard,
             afk_repeat_alert: p.afk_repeat_alert,
@@ -448,6 +465,7 @@ impl Default for Thresholds {
             revive_label_green_min_ratio: 0.012,
             bottom_glow_min_g_minus_r: 12.0,
             bottom_glow_min_g_minus_b: 15.0,
+            faction_icon_min_ratio: 0.08,
         }
     }
 }
@@ -471,6 +489,7 @@ flash_taskbar = true
 toast_overlay = true
 respect_fullscreen_other = false
 notify_on_bleedout = false
+notify_on_faction_select = true
 pause_media_on_wake = false
 typing_guard = true
 afk_repeat_alert = false
@@ -498,6 +517,7 @@ revive_center_green_min_ratio = 0.008
 revive_label_green_min_ratio = 0.012
 bottom_glow_min_g_minus_r = 12.0
 bottom_glow_min_g_minus_b = 15.0
+faction_icon_min_ratio = 0.08
 "#;
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -513,6 +533,7 @@ impl Config {
             toast_overlay: self.toast_overlay,
             respect_fullscreen_other: self.respect_fullscreen_other,
             notify_on_bleedout: self.notify_on_bleedout,
+            notify_on_faction_select: self.notify_on_faction_select,
             pause_media_on_wake: self.pause_media_on_wake,
             typing_guard: self.typing_guard,
             afk_repeat_alert: self.afk_repeat_alert,
@@ -530,6 +551,7 @@ impl Config {
         self.toast_overlay = p.toast_overlay;
         self.respect_fullscreen_other = p.respect_fullscreen_other;
         self.notify_on_bleedout = p.notify_on_bleedout;
+        self.notify_on_faction_select = p.notify_on_faction_select;
         self.pause_media_on_wake = p.pause_media_on_wake;
         self.typing_guard = p.typing_guard;
         self.afk_repeat_alert = p.afk_repeat_alert;

@@ -45,7 +45,7 @@ While WARDOGS is in focus, screen capture stops completely (**`0%` CPU/GPU load*
 
 ## Supported Configurations
 - **OS:** Windows 10 (1903+) & Windows 11.
-- **Aspect ratio:** `16:9` (`1080p` / `1440p` / `4K`), default HUD scale. *(Ultrawide `21:9` may require ROI threshold tuning.)*
+- **Aspect ratio:** **`16:9`** (`1080p` / `1440p` / `4K`), **Ultrawide `21:9` / `32:9`** (`3440×1440`, `5120×1440`), and **`16:10`** (`1920×1200`, `2560×1600`) — ROI coordinates auto-adapt from the live frame resolution with zero configuration.
 - **Display mode:** `Borderless Fullscreen`.
 - **Game HUD language:** **Any** — detection relies on colors, geometry, `[B]` badge, `000 ♥`, top vignette, 3 faction icons, and green revive glow (no text OCR).
 - **App UI languages:** English, Deutsch, Українська, Русский (instant switch in **Settings**).
@@ -90,8 +90,10 @@ Every gameplay toggle is visible under **SETTINGS** and stays **two-way synced**
 5. **Synthesized Tactical Audio (44.1 kHz WAV via `PlaySoundW`)** — 3 themes (*Tactical Medic*, *Short Radio*, *Soft Ping*), 3 context events (**Revive**, **Quiet**, **Respawn**), `20–100%` volume slider, and instant preview buttons.
 6. **Windows Startup (in Tray) + Dark Owner-Drawn Tray Menu** — `HKCU\...\Run` with `--minimized`, smart `config.toml` resolution next to the `.exe` (with `%APPDATA%\WARDOGS-Revive` fallback), session revive counter, and a dark `MF_OWNERDRAW` tray menu with section headers and cascading submenus.
 7. **Saved Custom Preset & Smart Habit Highlights** — your manual setup is auto-saved in `config.toml` and restored in 1 click from Overview or Tray. Options you regularly toggle **manually** (ignoring preset switches and rapid misclicks via 15s debounce, top 3 with ≥15% activity share) get a minimal cool steel-cyan `◆` indicator — and automatically fade out after 2–3 app launches if you stop using them.
-8. **Optional In-App Update Notifier (WinHTTP)** — one quiet read-only `GET` to GitHub Releases on startup (can be disabled in Settings). Never auto-downloads or modifies the `.exe`; just shows a compact dark-gold banner with release highlights and a direct download button.
-9. **In-App Feedback & Ideas Tab (`FEEDBACK`)** — pick a category (**Idea / Feature**, **Feedback / Chat**, or **Report a Bug**), type your message (with an optional anonymized tech summary), and open a pre-filled [GitHub Discussion](https://github.com/InSp3ct0or/WARDOGS-Revive/discussions) or Issue in 1 click.
+8. **Match Loaded / Faction Select Auto-Return** — detects the Blue / Red / Green faction selection screen (language-independent, zero OCR) and brings WARDOGS back from `Alt+Tab` right when a match finishes loading so you can pick your team on time.
+9. **Self-Healing Status Diagnostics** — automatically detects common setup pitfalls in the status bar (`Win+D` minimized window, black frames from Exclusive Fullscreen / UAC mismatch, or Windows blocking focus switch) and tells you the exact 1-step fix.
+10. **Optional In-App Update Notifier (WinHTTP)** — one quiet read-only `GET` to GitHub Releases on startup (can be disabled in Settings). Never auto-downloads or modifies the `.exe`; just shows a compact dark-gold banner with release highlights and a direct download button.
+11. **In-App Feedback & Ideas Tab (`FEEDBACK`)** — pick a category (**Idea / Feature**, **Feedback / Chat**, or **Report a Bug**), type your message (with an optional anonymized tech summary), and open a pre-filled [GitHub Discussion](https://github.com/InSp3ct0or/WARDOGS-Revive/discussions) or Issue in 1 click.
 
 ---
 

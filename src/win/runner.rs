@@ -217,9 +217,12 @@ pub fn run_watch_cli(cfg: &Config) -> Result<(), String> {
                 }
                 warned_black = false;
 
-                if let Some(event) =
-                    sm.update_with_trigger(&sample.metrics, sample.arrived_at, cfg.revive_trigger)
-                {
+                if let Some(event) = sm.update_with_options(
+                    &sample.metrics,
+                    sample.arrived_at,
+                    cfg.revive_trigger,
+                    cfg.notify_on_faction_select,
+                ) {
                     match event {
                         TransitionEvent::Armed => {
                             println!(
@@ -320,6 +323,7 @@ pub fn run_watch_background(shared: Arc<SharedState>, tray: TrayHandle) {
     let mut target_hwnd = None;
     let mut warned_minimized = false;
     let mut warned_black = false;
+    let mut black_streak: u32 = 0;
     let mut not_in_match_since: Option<Instant> = None;
     let mut revived_banner_until: Option<Instant> = None;
     let mut afk_next_remind: Option<Instant> = None;
@@ -380,10 +384,14 @@ pub fn run_watch_background(shared: Arc<SharedState>, tray: TrayHandle) {
             sm.reset_on_focus();
             warned_minimized = false;
             warned_black = false;
+            black_streak = 0;
             not_in_match_since = None;
             revived_banner_until = None;
             afk_next_remind = None;
             afk_reminds_left = 0;
+            if let Ok(mut g) = shared.inner.lock() {
+                g.focus_blocked_hint = false;
+            }
             crate::win::toast::hide_toast();
             push_status(&shared, &tray, WatcherStatus::GameInFocus);
             sleep_interruptible(&shared, focus_sleep);
@@ -503,17 +511,28 @@ pub fn run_watch_background(shared: Arc<SharedState>, tray: TrayHandle) {
                 }
 
                 if m.all_black {
+                    black_streak = black_streak.saturating_add(1);
+                    if black_streak >= 6 {
+                        push_status(&shared, &tray, WatcherStatus::BlackFrames);
+                    }
                     if !warned_black {
-                        shared.log("Чёрный кадр: похоже, игра запущена от имени администратора.");
+                        shared.log("Чёрные кадры: проверь «Оконный полноэкранный» (Borderless) и права администратора.");
                         warned_black = true;
                     }
                     continue;
                 }
+                if black_streak >= 6 {
+                    push_status(&shared, &tray, WatcherStatus::WatchingBackground);
+                }
+                black_streak = 0;
                 warned_black = false;
 
-                if let Some(event) =
-                    sm.update_with_trigger(m, sample.arrived_at, cfg.revive_trigger)
-                {
+                if let Some(event) = sm.update_with_options(
+                    m,
+                    sample.arrived_at,
+                    cfg.revive_trigger,
+                    cfg.notify_on_faction_select,
+                ) {
                     match event {
                         TransitionEvent::Armed => {
                             shared.log(format!(
@@ -553,10 +572,17 @@ pub fn run_watch_background(shared: Arc<SharedState>, tray: TrayHandle) {
                             }
                         }
                         TransitionEvent::Wake(reason) => {
+                            let is_faction =
+                                reason == crate::detector::WakeReason::FactionSelect;
                             let label = reason.label_ru();
-                            shared.increment_session_revives();
-                            shared.log(format!("Тебя поднимают ({label})!"));
-                            push_status(&shared, &tray, WatcherStatus::Revived);
+                            if is_faction {
+                                shared.log("Матч загружен — открыт выбор фракции!");
+                                push_status(&shared, &tray, WatcherStatus::FactionReady);
+                            } else {
+                                shared.increment_session_revives();
+                                shared.log(format!("Тебя поднимают ({label})!"));
+                                push_status(&shared, &tray, WatcherStatus::Revived);
+                            }
                             revived_banner_until = Some(Instant::now() + Duration::from_secs(4));
 
                             let other_fs = cfg.respect_fullscreen_other
@@ -584,19 +610,31 @@ pub fn run_watch_background(shared: Arc<SharedState>, tray: TrayHandle) {
 
                             if cfg.toast_overlay {
                                 let s = crate::i18n::tr(cfg.language);
+                                let (t_title, t_sub) = if is_faction {
+                                    (s.toast_faction_title, s.toast_faction_sub)
+                                } else {
+                                    (s.toast_revive_title, s.toast_revive_sub)
+                                };
                                 crate::win::toast::show_toast(
                                     crate::win::toast::ToastKind::Revive,
-                                    s.toast_revive_title,
-                                    s.toast_revive_sub,
+                                    t_title,
+                                    t_sub,
                                     Some(hwnd),
                                 );
                             }
 
                             if cfg.tray_notifications {
-                                tray.show_balloon(
-                                    "WARDOGS — Тебя поднимают!",
-                                    &format!("Причина: {label}"),
-                                );
+                                if is_faction {
+                                    tray.show_balloon(
+                                        "WARDOGS — Выбор фракции!",
+                                        "Матч загрузился — возвращайся выбрать команду.",
+                                    );
+                                } else {
+                                    tray.show_balloon(
+                                        "WARDOGS — Тебя поднимают!",
+                                        &format!("Причина: {label}"),
+                                    );
+                                }
                             }
 
                             if !soft_only {
@@ -624,10 +662,16 @@ pub fn run_watch_background(shared: Arc<SharedState>, tray: TrayHandle) {
                                 if !window::is_foreground(hwnd) {
                                     let ok = window::bring_to_foreground(hwnd, cfg.flash_taskbar);
                                     if !ok {
+                                        if let Ok(mut g) = shared.inner.lock() {
+                                            g.focus_blocked_hint = true;
+                                        }
                                         shared.log(
-                                            "Windows не дала вывести игру поверх окна — подан звук и всплывашка.",
+                                            "Windows не дала вывести игру поверх окна (возможно, игра запущена от имени администратора) — подан звук и всплывашка.",
                                         );
                                     } else {
+                                        if let Ok(mut g) = shared.inner.lock() {
+                                            g.focus_blocked_hint = false;
+                                        }
                                         crate::win::toast::hide_toast();
                                     }
                                 }
@@ -635,7 +679,7 @@ pub fn run_watch_background(shared: Arc<SharedState>, tray: TrayHandle) {
                                 window::flash_window(hwnd);
                             }
 
-                            if cfg.afk_repeat_alert && !window::is_foreground(hwnd) {
+                            if !is_faction && cfg.afk_repeat_alert && !window::is_foreground(hwnd) {
                                 afk_reminds_left = 2;
                                 afk_next_remind = Some(Instant::now() + Duration::from_millis(3500));
                             } else {

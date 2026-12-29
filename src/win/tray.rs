@@ -67,8 +67,10 @@ impl TrayColor {
             | WatcherStatus::GameInFocus
             | WatcherStatus::GameMinimized => Self::Grey,
             WatcherStatus::WatchingBackground => Self::Cyan,
-            WatcherStatus::ArmedDowned | WatcherStatus::Error(_) => Self::Amber,
-            WatcherStatus::Revived => Self::Green,
+            WatcherStatus::ArmedDowned
+            | WatcherStatus::BlackFrames
+            | WatcherStatus::Error(_) => Self::Amber,
+            WatcherStatus::Revived | WatcherStatus::FactionReady => Self::Green,
         }
     }
 
@@ -579,9 +581,11 @@ fn show_context_menu_detached(hwnd: HWND, snap: MenuSnapshot, bg_brush: HBRUSH) 
             WatcherStatus::WaitingForGame => "WAIT",
             WatcherStatus::GameInFocus => "IN GAME",
             WatcherStatus::GameMinimized => "MIN",
+            WatcherStatus::BlackFrames => "BLACK",
             WatcherStatus::WatchingBackground => "ACTIVE",
             WatcherStatus::ArmedDowned => "DOWNED",
             WatcherStatus::Revived => "REVIVE!",
+            WatcherStatus::FactionReady => "MATCH!",
             WatcherStatus::Error(_) => "ERR",
         };
         let status_rgb = TrayColor::from_status(&snap.status).rgba();

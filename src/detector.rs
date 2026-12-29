@@ -1,8 +1,9 @@
 use crate::config::{Config, ReviveTrigger, SmartMode, Thresholds};
 use crate::roi::{
-    NormRect, RoiBuffer, RoiSet, REVIVE_CIRCLE, RIGHT_BOTTOM, SUB_BLUE_ICON, SUB_GREEN_ICON,
-    SUB_HP_D1, SUB_HP_D2, SUB_HP_D3, SUB_HP_HEART, SUB_RED_ICON, SUB_REVIVE_CENTER,
-    SUB_REVIVE_LABEL, SUB_RYADOM_BAR, TEAM_ICONS,
+    NormRect, RoiBuffer, RoiSet, FACTION_SELECT, REVIVE_CIRCLE, RIGHT_BOTTOM, SUB_BLUE_ICON,
+    SUB_FACTION_BLUE, SUB_FACTION_GREEN, SUB_FACTION_RED, SUB_GREEN_ICON, SUB_HP_D1, SUB_HP_D2,
+    SUB_HP_D3, SUB_HP_HEART, SUB_RED_ICON, SUB_REVIVE_CENTER, SUB_REVIVE_LABEL, SUB_RYADOM_BAR,
+    TEAM_ICONS,
 };
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,8 @@ use std::time::{Duration, Instant};
 pub struct HudMetrics {
     pub all_black: bool,
     pub top_avg_lum: f32,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub top_avg_sat: f32,
     pub top_black_vignette: bool,
 
     #[allow(dead_code)]
@@ -41,6 +44,14 @@ pub struct HudMetrics {
     pub bottom_glow_avg_g_minus_b: f32,
     #[cfg_attr(not(test), allow(dead_code))]
     pub bottom_glow_green: bool,
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub faction_blue_ratio: f32,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub faction_red_ratio: f32,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub faction_green_ratio: f32,
+    pub is_faction_select_frame: bool,
 
     pub is_downed_frame: bool,
     pub is_reviving_green: bool,
@@ -80,17 +91,24 @@ fn ratio_in_sub(
     }
 }
 
-fn avg_lum(buf: &RoiBuffer<'_>) -> f32 {
+fn avg_lum_and_sat(buf: &RoiBuffer<'_>) -> (f32, f32) {
     let mut total = 0u64;
-    let mut sum = 0u64;
+    let mut sum_lum = 0u64;
+    let mut sum_sat = 0u64;
     buf.for_each_in(full_rect(buf), |r, g, b| {
         total += 1;
-        sum += (r as u64 + g as u64 + b as u64) / 3;
+        sum_lum += (r as u64 + g as u64 + b as u64) / 3;
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        sum_sat += (max_c - min_c) as u64;
     });
     if total == 0 {
-        0.0
+        (0.0, 0.0)
     } else {
-        sum as f32 / total as f32
+        (
+            sum_lum as f32 / total as f32,
+            sum_sat as f32 / total as f32,
+        )
     }
 }
 
@@ -118,7 +136,7 @@ fn lum_u8(r: u8, g: u8, b: u8) -> u16 {
 pub fn analyze_rois(rois: &RoiSet<'_>, t: &Thresholds) -> HudMetrics {
     let all_black = rois.max_lum() <= 2;
 
-    let top_avg_lum = avg_lum(&rois.top_vignette);
+    let (top_avg_lum, top_avg_sat) = avg_lum_and_sat(&rois.top_vignette);
     let top_black_vignette = top_avg_lum <= t.top_vignette_max_avg_lum;
 
     let blue_icon_ratio = ratio_in_sub(&rois.team_icons, TEAM_ICONS, SUB_BLUE_ICON, |r, _g, b| {
@@ -204,6 +222,32 @@ pub fn analyze_rois(rois: &RoiSet<'_>, t: &Thresholds) -> HudMetrics {
     let bottom_glow_green = bottom_glow_avg_g_minus_r >= t.bottom_glow_min_g_minus_r
         && bottom_glow_avg_g_minus_b >= t.bottom_glow_min_g_minus_b;
 
+    let faction_blue_ratio = ratio_in_sub(
+        &rois.faction_select,
+        FACTION_SELECT,
+        SUB_FACTION_BLUE,
+        |r, g, b| b > 45 && (b as i16 - r as i16) > 20 && b >= g,
+    );
+    let faction_red_ratio = ratio_in_sub(
+        &rois.faction_select,
+        FACTION_SELECT,
+        SUB_FACTION_RED,
+        |r, g, b| r > 55 && (r as i16 - g as i16) > 20 && (r as i16 - b as i16) > 20,
+    );
+    let faction_green_ratio = ratio_in_sub(
+        &rois.faction_select,
+        FACTION_SELECT,
+        SUB_FACTION_GREEN,
+        |r, g, b| g > 45 && (g as i16 - r as i16) > 20 && (g as i16 - b as i16) > 15,
+    );
+    let is_faction_select_frame = !all_black
+        && !in_match
+        && (8.0..=55.0).contains(&top_avg_lum)
+        && top_avg_sat <= 8.0
+        && faction_blue_ratio >= t.faction_icon_min_ratio
+        && faction_red_ratio >= t.faction_icon_min_ratio
+        && faction_green_ratio >= t.faction_icon_min_ratio;
+
     let is_downed_frame = in_match && top_black_vignette && downed_anchors >= t.min_downed_anchors;
     let is_reviving_green = revive_center_green_ratio >= t.revive_center_green_min_ratio
         && (revive_label_green_ratio >= t.revive_label_green_min_ratio || bottom_glow_green);
@@ -212,6 +256,7 @@ pub fn analyze_rois(rois: &RoiSet<'_>, t: &Thresholds) -> HudMetrics {
     HudMetrics {
         all_black,
         top_avg_lum,
+        top_avg_sat,
         top_black_vignette,
         blue_icon_ratio,
         red_icon_ratio,
@@ -232,6 +277,10 @@ pub fn analyze_rois(rois: &RoiSet<'_>, t: &Thresholds) -> HudMetrics {
         bottom_glow_avg_g_minus_r,
         bottom_glow_avg_g_minus_b,
         bottom_glow_green,
+        faction_blue_ratio,
+        faction_red_ratio,
+        faction_green_ratio,
+        is_faction_select_frame,
         is_downed_frame,
         is_reviving_green,
         is_defib_alive_frame,
@@ -249,6 +298,7 @@ pub enum WatchState {
 pub enum WakeReason {
     HandsOrMedkit,
     Defibrillator,
+    FactionSelect,
     #[allow(dead_code)]
     Bleedout,
 }
@@ -259,6 +309,7 @@ impl WakeReason {
         match self {
             Self::HandsOrMedkit => "руки / аптечка (зелёный индикатор)",
             Self::Defibrillator => "дефибриллятор (мгновенный подъём)",
+            Self::FactionSelect => "выбор фракции — матч загружен",
             Self::Bleedout => "таймер кровотечения истёк",
         }
     }
@@ -282,6 +333,9 @@ pub struct ReviveStateMachine {
     green_streak: u32,
     defib_streak: u32,
     lost_match_streak: u32,
+    faction_streak: u32,
+    faction_clear_streak: u32,
+    faction_notified: bool,
 }
 
 impl ReviveStateMachine {
@@ -305,6 +359,9 @@ impl ReviveStateMachine {
             green_streak: 0,
             defib_streak: 0,
             lost_match_streak: 0,
+            faction_streak: 0,
+            faction_clear_streak: 0,
+            faction_notified: false,
         }
     }
 
@@ -317,6 +374,7 @@ impl ReviveStateMachine {
     pub fn reset_on_focus(&mut self) {
         self.state = WatchState::Disarmed;
         self.cooldown_until = None;
+        self.faction_notified = false;
         self.reset_streaks();
     }
 
@@ -325,6 +383,8 @@ impl ReviveStateMachine {
         self.green_streak = 0;
         self.defib_streak = 0;
         self.lost_match_streak = 0;
+        self.faction_streak = 0;
+        self.faction_clear_streak = 0;
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -347,11 +407,22 @@ impl ReviveStateMachine {
         self.update_with_trigger(m, now, trigger)
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn update_with_trigger(
         &mut self,
         m: &HudMetrics,
         now: Instant,
         trigger: ReviveTrigger,
+    ) -> Option<TransitionEvent> {
+        self.update_with_options(m, now, trigger, false)
+    }
+
+    pub fn update_with_options(
+        &mut self,
+        m: &HudMetrics,
+        now: Instant,
+        trigger: ReviveTrigger,
+        notify_on_faction_select: bool,
     ) -> Option<TransitionEvent> {
         if m.all_black {
             // Do not advance transitions on completely black/blocked frames.
@@ -362,6 +433,14 @@ impl ReviveStateMachine {
 
         match self.state {
             WatchState::Cooldown => {
+                if !m.is_faction_select_frame {
+                    self.faction_clear_streak += 1;
+                    if self.faction_clear_streak >= self.disarm_frames {
+                        self.faction_notified = false;
+                    }
+                } else {
+                    self.faction_clear_streak = 0;
+                }
                 if let Some(until) = self.cooldown_until {
                     if now >= until {
                         self.state = WatchState::Disarmed;
@@ -372,6 +451,27 @@ impl ReviveStateMachine {
                 None
             }
             WatchState::Disarmed => {
+                if m.is_faction_select_frame {
+                    self.faction_clear_streak = 0;
+                    if notify_on_faction_select && !self.faction_notified {
+                        self.faction_streak += 1;
+                        if self.faction_streak >= self.confirm_frames {
+                            self.faction_notified = true;
+                            self.enter_cooldown(now);
+                            return Some(TransitionEvent::Wake(WakeReason::FactionSelect));
+                        }
+                    }
+                } else {
+                    self.faction_streak = 0;
+                    if self.faction_notified {
+                        self.faction_clear_streak += 1;
+                        if self.faction_clear_streak >= self.disarm_frames {
+                            self.faction_notified = false;
+                            self.faction_clear_streak = 0;
+                        }
+                    }
+                }
+
                 if m.is_downed_frame {
                     // If user Alt+Tabbed out while already being revived green, wake immediately after confirm
                     // (unless StrictDefib mode is active, which waits until actually back up).
@@ -537,6 +637,7 @@ mod tests {
             right_bottom: owned[RoiId::RightBottom as usize].as_buf(),
             revive_circle: owned[RoiId::ReviveCircle as usize].as_buf(),
             bottom_glow: owned[RoiId::BottomGlow as usize].as_buf(),
+            faction_select: owned[RoiId::FactionSelect as usize].as_buf(),
         }
     }
 
@@ -818,6 +919,122 @@ mod tests {
         assert_eq!(
             sm.update_with_mode(&alive, t0 + Duration::from_millis(1500), SmartMode::StrictDefib),
             Some(TransitionEvent::Wake(WakeReason::Defibrillator))
+        );
+    }
+
+    #[test]
+    fn test_faction_select_state_machine_and_oneshot() {
+        let t0 = Instant::now();
+        let faction = HudMetrics {
+            in_match: false,
+            top_avg_lum: 25.0,
+            top_avg_sat: 0.0,
+            faction_blue_ratio: 0.30,
+            faction_red_ratio: 0.22,
+            faction_green_ratio: 0.24,
+            is_faction_select_frame: true,
+            ..Default::default()
+        };
+        let loading = HudMetrics {
+            in_match: false,
+            top_avg_lum: 25.0,
+            top_avg_sat: 0.0,
+            is_faction_select_frame: false,
+            ..Default::default()
+        };
+
+        // Disabled option never wakes on faction select
+        let mut sm_off = ReviveStateMachine::new(2, 3, Duration::from_secs(5));
+        for i in 0..4 {
+            assert_eq!(
+                sm_off.update_with_options(
+                    &faction,
+                    t0 + Duration::from_millis(i * 300),
+                    ReviveTrigger::AnyStart,
+                    false
+                ),
+                None
+            );
+        }
+
+        // Enabled option wakes after confirm_frames, then suppresses spam while still on faction screen
+        let mut sm = ReviveStateMachine::new(2, 3, Duration::from_secs(5));
+        assert_eq!(
+            sm.update_with_options(&faction, t0, ReviveTrigger::AnyStart, true),
+            None
+        );
+        assert_eq!(
+            sm.update_with_options(
+                &faction,
+                t0 + Duration::from_millis(300),
+                ReviveTrigger::AnyStart,
+                true
+            ),
+            Some(TransitionEvent::Wake(WakeReason::FactionSelect))
+        );
+        // Even after cooldown expires, still on same faction screen -> no repeat wake
+        assert_eq!(
+            sm.update_with_options(&faction, t0 + Duration::from_secs(7), ReviveTrigger::AnyStart, true),
+            None
+        );
+        assert_eq!(
+            sm.update_with_options(
+                &faction,
+                t0 + Duration::from_secs(8),
+                ReviveTrigger::AnyStart,
+                true
+            ),
+            None
+        );
+        // Leaving faction screen for disarm_frames re-arms it for the next match
+        for i in 0..3 {
+            assert_eq!(
+                sm.update_with_options(
+                    &loading,
+                    t0 + Duration::from_secs(9 + i),
+                    ReviveTrigger::AnyStart,
+                    true
+                ),
+                None
+            );
+        }
+        assert_eq!(
+            sm.update_with_options(&faction, t0 + Duration::from_secs(13), ReviveTrigger::AnyStart, true),
+            None
+        );
+        assert_eq!(
+            sm.update_with_options(&faction, t0 + Duration::from_secs(14), ReviveTrigger::AnyStart, true),
+            Some(TransitionEvent::Wake(WakeReason::FactionSelect))
+        );
+    }
+
+    #[test]
+    fn test_real_faction_select_and_loading_screenshots() {
+        let p_load = r"C:\Users\Volodymyr\.gemini\antigravity\brain\dda2de4f-0e18-4193-81b2-3e8f57688d35\.user_uploaded\media_1798576624556_d97c0199.jpg";
+        let p_faction = r"C:\Users\Volodymyr\.gemini\antigravity\brain\dda2de4f-0e18-4193-81b2-3e8f57688d35\.user_uploaded\media_1798576635444_d55e4053.jpg";
+        let p_deploy = r"C:\Users\Volodymyr\.gemini\antigravity\brain\dda2de4f-0e18-4193-81b2-3e8f57688d35\.user_uploaded\media_1798576640029_fc93390a.jpg";
+        if ![p_load, p_faction, p_deploy]
+            .iter()
+            .all(|p| Path::new(p).exists())
+        {
+            return;
+        }
+        let t = Thresholds::default();
+
+        let m_load = analyze_rois(&roi_set(&extract_rois_from_png(p_load, PixelFormat::Bgra, 0)), &t);
+        let m_faction = analyze_rois(&roi_set(&extract_rois_from_png(p_faction, PixelFormat::Bgra, 0)), &t);
+        let m_deploy = analyze_rois(&roi_set(&extract_rois_from_png(p_deploy, PixelFormat::Bgra, 0)), &t);
+
+        assert!(!m_load.is_faction_select_frame, "OZETI loading must not trigger faction select");
+        assert!(!m_deploy.is_faction_select_frame, "Deploying screen must not trigger faction select");
+        assert!(
+            m_faction.is_faction_select_frame,
+            "Faction select must trigger (lum={:.1} sat={:.1} b={:.3} r={:.3} g={:.3})",
+            m_faction.top_avg_lum,
+            m_faction.top_avg_sat,
+            m_faction.faction_blue_ratio,
+            m_faction.faction_red_ratio,
+            m_faction.faction_green_ratio
         );
     }
 }

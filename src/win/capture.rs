@@ -162,7 +162,7 @@ impl CaptureState {
         let mut textures: [Option<ID3D11Texture2D>; RoiId::COUNT] = Default::default();
 
         for id in RoiId::ALL {
-            let Some(pr) = id.norm_rect().to_pixel_rect(fw, fh) else {
+            let Some(pr) = id.norm_rect().to_pixel_rect_anchored(fw, fh, id.anchor()) else {
                 continue;
             };
             let w = pr.width();
@@ -230,6 +230,7 @@ impl CaptureState {
                 right_bottom: make_buf(RoiId::RightBottom as usize),
                 revive_circle: make_buf(RoiId::ReviveCircle as usize),
                 bottom_glow: make_buf(RoiId::BottomGlow as usize),
+                faction_select: make_buf(RoiId::FactionSelect as usize),
             };
             analyze_rois(&set, &self.thresholds)
         };

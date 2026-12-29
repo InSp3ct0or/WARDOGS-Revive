@@ -223,10 +223,12 @@ fn status_color(status: &WatcherStatus) -> Color32 {
     match status {
         WatcherStatus::Paused | WatcherStatus::WaitingForGame => TEXT_MUTED,
         WatcherStatus::GameInFocus => Color32::from_rgb(190, 200, 212),
-        WatcherStatus::GameMinimized | WatcherStatus::Error(_) => RED_ALERT,
+        WatcherStatus::GameMinimized | WatcherStatus::BlackFrames | WatcherStatus::Error(_) => {
+            RED_ALERT
+        }
         WatcherStatus::WatchingBackground => GOLD,
         WatcherStatus::ArmedDowned => ORANGE_ALERT,
-        WatcherStatus::Revived => EMERALD,
+        WatcherStatus::Revived | WatcherStatus::FactionReady => EMERALD,
     }
 }
 
@@ -1046,6 +1048,7 @@ impl eframe::App for WatcherApp {
             eff_poll,
             metrics,
             is_win10_border,
+            focus_blocked_hint,
             session_revives,
             last_game_hwnd,
             update_state,
@@ -1061,6 +1064,7 @@ impl eframe::App for WatcherApp {
                 g.effective_poll_ms,
                 g.last_metrics,
                 g.is_win10_border_limitation,
+                g.focus_blocked_hint,
                 g.session_revives,
                 g.last_game_hwnd,
                 g.update_state.clone(),
@@ -1300,6 +1304,8 @@ impl eframe::App for WatcherApp {
                                                 WatcherStatus::WatchingBackground
                                                     | WatcherStatus::ArmedDowned
                                                     | WatcherStatus::Revived
+                                                    | WatcherStatus::FactionReady
+                                                    | WatcherStatus::BlackFrames
                                             ),
                                         );
                                         ui.label(display_text(
@@ -1308,6 +1314,15 @@ impl eframe::App for WatcherApp {
                                             col,
                                         ));
                                     });
+
+                                    if focus_blocked_hint {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new(format!("⚠ {}", s.focus_blocked_hint))
+                                                .size(11.8)
+                                                .color(ORANGE_ALERT),
+                                        );
+                                    }
 
                                     ui.add_space(6.0);
                                     ui.horizontal_wrapped(|ui| {
@@ -1485,11 +1500,20 @@ impl eframe::App for WatcherApp {
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
                                                 let meta = if fw > 0 {
-                                                    format!(
-                                                        "{fw}×{fh} • {:.1} {}",
-                                                        eff_poll as f32 / 1000.0,
-                                                        s.poll_unit
-                                                    )
+                                                    if let Some(ar) = crate::roi::aspect_label(fw, fh)
+                                                    {
+                                                        format!(
+                                                            "{fw}×{fh} ({ar}) • {:.1} {}",
+                                                            eff_poll as f32 / 1000.0,
+                                                            s.poll_unit
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "{fw}×{fh} • {:.1} {}",
+                                                            eff_poll as f32 / 1000.0,
+                                                            s.poll_unit
+                                                        )
+                                                    }
                                                 } else {
                                                     format!(
                                                         "{} {:.1} {}",
@@ -1939,6 +1963,23 @@ impl eframe::App for WatcherApp {
                                 s.freq_toggle_tooltip,
                             ) {
                                 cfg.record_manual_toggle("notify_on_bleedout");
+                                behavior_changed = true;
+                            }
+                            ui.add_space(3.0);
+
+                            let h_faction = cfg.manual_toggle_highlight("notify_on_faction_select");
+                            if wardogs_toggle_row(
+                                ui,
+                                s.opt_faction_select,
+                                s.opt_faction_select_hint,
+                                &mut cfg.notify_on_faction_select,
+                                s.state_on,
+                                s.state_off,
+                                compact,
+                                h_faction,
+                                s.freq_toggle_tooltip,
+                            ) {
+                                cfg.record_manual_toggle("notify_on_faction_select");
                                 behavior_changed = true;
                             }
                             ui.add_space(3.0);
