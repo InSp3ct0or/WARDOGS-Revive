@@ -8,11 +8,11 @@
 [![Languages: RU EN DE UK](https://img.shields.io/badge/UI-RU%20%7C%20EN%20%7C%20DE%20%7C%20UK-4B5563?style=flat-square)](#)
 [![License: MIT](https://img.shields.io/badge/License-MIT-4B5563?style=flat-square)](LICENSE)
 
-A lightweight native **Rust** companion utility for **WARDOGS (Bulkhead / UE5)** on **Windows 10 / 11**.
+A small Windows 10/11 companion app for **WARDOGS (Bulkhead / UE5)** written in **Rust**.
 
-When you're downed and `Alt+Tab` out to YouTube, Discord, or Telegram, **WARDOGS-Revive** quietly watches the game HUD in the background and **automatically brings WARDOGS back to the foreground** (while auto-pausing your video/music, playing a clean tactical chime, and showing a custom WARDOGS toast) the moment a teammate starts reviving you — by **hands / medkit** or instant **defibrillator**.
+When you're downed and don't feel like playing a waiting simulator staring at the sky, you can just `Alt+Tab` to YouTube or Discord. **WARDOGS-Revive** watches the background game window and lets you know as soon as a teammate starts reviving you (hands, medkit, or defib) or when match faction select loads. Everything is adjustable: leave it as a small quiet notification with a sound, or let it automatically switch the game window back and pause your video/music.
 
-While WARDOGS is in focus, screen capture stops completely (**`0%` CPU/GPU load**).
+While WARDOGS is in focus, screen capture stops completely (`0%` CPU/GPU load).
 
 <p align="center">
   <a href="https://github.com/InSp3ct0or/WARDOGS-Revive/releases/latest/download/WARDOGS-Revive.exe">
